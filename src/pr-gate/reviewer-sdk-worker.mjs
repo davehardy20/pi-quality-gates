@@ -271,7 +271,7 @@ async function run(request) {
 	);
 	if (
 		metadata.name !== "@earendil-works/pi-coding-agent" ||
-		metadata.version !== "1.3.0" ||
+		!["1.3.0", "1.7.0"].includes(metadata.version) ||
 		(metadata.piConfig?.name || "pi") !== "pi" ||
 		!record(request.hashes) ||
 		Object.keys(request.hashes).sort().join(",") !==

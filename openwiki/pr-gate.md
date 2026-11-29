@@ -135,7 +135,10 @@ not an OS sandbox.
 (`PrReviewerBridgeMode`, env `PI_PR_REVIEW_BRIDGE`). The **default `host`
 bridge** binds `reviewer.ts` to `reviewer-sdk-spawn.ts`, which starts the fixed
 `reviewer-sdk-worker.mjs` in a Node child against the trusted installed Pi 1.3.0
-SDK. It uses explicit in-memory settings, credentials and session storage, closed
+or 1.7.0 SDK. These are exact allowed versions, not a minimum or wildcard;
+unknown revisions fail before credentials or SDK imports. The held startup-admission
+harness above remains unchanged. The reviewer uses explicit in-memory settings,
+credentials and session storage, closed
 resources, four read-only inspection tools and seven mandatory safe Git/validation tools.
 Only the selected tool definitions and context redactor are retained; discovered
 extensions, commands, hooks, skills and prompt templates are not loaded. No CLI

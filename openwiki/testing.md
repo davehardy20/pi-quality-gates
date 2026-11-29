@@ -23,7 +23,7 @@ Markdown formatting stays with markdownlint; Biome's new Markdown formatter is d
 
 `test/reviewer-sdk-auth-check.test.ts` runs the contract script against fabricated SDK modules only; ordinary Vitest never imports an installed SDK for this coverage.
 
-`scripts/reviewer-sdk-auth-check.mjs` is a separate, optional check of a trusted installed SDK **1.3.0**. Obtain explicit approval before running `node --test scripts/reviewer-sdk-auth-check.mjs`; `PI_REVIEWER_SDK_ROOT` can select another trusted installation. It clears ambient credential variables, supplies fabricated in-memory keys, disables catalog refresh/networking, and scans its private temporary directory while keys are bound and after removal. Scan limits or symlinks fail closed. It creates no reviewer session or PASS token and requests no model stream.
+`scripts/reviewer-sdk-auth-check.mjs` is a separate, optional check of a trusted installed SDK **1.3.0 or 1.7.0**. Obtain explicit approval before running `node --test scripts/reviewer-sdk-auth-check.mjs`; `PI_REVIEWER_SDK_ROOT` can select another trusted installation. It clears ambient credential variables, supplies fabricated in-memory keys, disables catalog refresh/networking, and scans its private temporary directory while keys are bound and after removal. Scan limits or symlinks fail closed. It creates no reviewer session or PASS token and requests no model stream.
 
 These are bounded persistence checkpoints, not proof against transient writes or an OS sandbox. They do not establish live-provider compatibility, startup-canary admission or Gondolin acceptance. The installed-SDK command is not part of normal CI and requires separate authorization.
 

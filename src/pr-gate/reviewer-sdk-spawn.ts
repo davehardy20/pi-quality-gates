@@ -183,7 +183,7 @@ export function createSdkReviewerLauncher(
 				const sdkMetadata = metadata(sdkRoot);
 				if (
 					sdkMetadata.name !== "@earendil-works/pi-coding-agent" ||
-					sdkMetadata.version !== "1.3.0"
+					!["1.3.0", "1.7.0"].includes(sdkMetadata.version)
 				)
 					fail();
 				const node = snapshot(realpathSync(process.execPath));

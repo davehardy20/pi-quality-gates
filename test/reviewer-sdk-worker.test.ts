@@ -72,6 +72,7 @@ function externalCode() {
 
 function fixture(
 	options: {
+		sdkVersion?: string;
 		injectedExtension?: boolean;
 		selectedConfig?:
 			| "pass"
@@ -131,7 +132,7 @@ function fixture(
 		join(sdkRoot, "package.json"),
 		JSON.stringify({
 			name: "@earendil-works/pi-coding-agent",
-			version: "1.3.0",
+			version: options.sdkVersion ?? "1.3.0",
 			type: "module",
 		}),
 	);
@@ -442,6 +443,36 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("accepts SDK 1.7.0 through parent validation and closed worker startup", async () => {
+		const f = supervisedFixture(false, { sdkVersion: "1.7.0" });
+		const result = await f.run();
+		if (result.sidecarPath) roots.push(result.sidecarPath);
+		expect(result.stderr).not.toContain("refused");
+		expect(result.report?.status).toBe("PASS");
+		expect(result.terminationConfirmed).toBe(true);
+		expect(result.startupIdentity?.resourcePolicy).toBe("closed-sdk-v1");
+		expect(f.resolveAuth).toHaveBeenCalledOnce();
+		expect(f.spawnProcess).toHaveBeenCalledOnce();
+	});
+
+	for (const sdkVersion of ["1.3.1", "1.7.1", "2.0.0"]) {
+		it(`rejects unsupported SDK ${sdkVersion} before credentials or spawn`, async () => {
+			const f = supervisedFixture(false, { sdkVersion });
+			const result = await f.run();
+			expect(result.report).toBeNull();
+			expect(f.resolveAuth).not.toHaveBeenCalled();
+			expect(f.spawnProcess).not.toHaveBeenCalled();
+		});
+
+		it(`rejects unsupported SDK ${sdkVersion} in the worker before imports`, async () => {
+			const f = fixture({ sdkVersion });
+			const result = await launch(f.request);
+			expect(result.code).toBe(1);
+			expect(result.stdout).toBe("");
+			expect(existsSync(f.log)).toBe(false);
+		});
+	}
+
 	for (const stopReason of ["error", "aborted", "length"]) {
 		it(`never promotes observed startup and an earlier PASS after ${stopReason}`, async () => {
 			const f = supervisedFixture(false, {
