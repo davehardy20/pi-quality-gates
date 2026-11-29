@@ -216,6 +216,20 @@ describe("optional auth contract with fabricated SDK modules only", () => {
 		}, 15_000);
 	}
 
+	it("accepts the SDK 1.7.0 offline auth contract", () => {
+		const result = run(fixture("clean", "1.7.0"));
+		expect(result.status).toBe(0);
+	}, 15_000);
+
+	for (const version of ["1.7.1", "2.0.0"]) {
+		it(`rejects unsupported SDK ${version} before importing modules`, () => {
+			const f = fixture("clean", version);
+			const result = run(f);
+			expect(result.status).toBe(1);
+			expect(existsSync(f.imported)).toBe(false);
+		}, 15_000);
+	}
+
 	it("rejects other package identities before importing modules", () => {
 		const f = fixture("clean", "1.3.0", "fixture-not-pi");
 		const result = run(f);
