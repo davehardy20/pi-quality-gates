@@ -3,6 +3,7 @@ import { existsSync, promises as fs } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { normalizeAndSortPaths } from "../../shared/path-utils.js";
 import type { CliLinterDefinition, ValidationOutcome } from "../types.js";
+import { resolveBiomeExecution } from "./biome-command.js";
 import type { LinterAdapter } from "./types.js";
 
 export const BATCH_SIZE = 50;
@@ -215,9 +216,28 @@ async function runCliCommand(
   const cmdParts = noFileArgs
     ? [...linter.args]
     : [...linter.args, ...filePaths];
-  const result = await spawnCommand(linter.command, cmdParts, timeoutMs, cwd);
+  const execution = await resolveBiomeExecution(linter.command, cmdParts, cwd);
+  if ("error" in execution) {
+    return {
+      kind: "tool-error",
+      name: linter.name,
+      output: `Error running ${linter.command}: ${execution.error}`,
+      fileCount: filePaths.length,
+      affectedFiles: [],
+    };
+  }
+  const result = await spawnCommand(
+    execution.command,
+    execution.args,
+    timeoutMs,
+    cwd,
+    execution.biomeBinary,
+  );
 
-  if (result.output.startsWith(`Error running ${linter.command}`)) {
+  if (
+    result.exitCode === null ||
+    result.output.startsWith(`Error running ${linter.command}`)
+  ) {
     return {
       kind: "tool-error",
       name: linter.name,
@@ -520,11 +540,29 @@ async function spawnCommand(
   args: string[],
   timeoutMs: number,
   cwd?: string,
+  biomeBinary?: string,
 ): Promise<{ output: string; exitCode: number | null }> {
   return new Promise((resolve) => {
+    let env: NodeJS.ProcessEnv | undefined;
+    if (biomeBinary) {
+      env = { ...process.env };
+      // Windows environment names are case-insensitive. Remove every variant,
+      // then force only the validated matching native binary, without preloads.
+      for (const key of Object.keys(env)) {
+        if (
+          ["BIOME_BINARY", "NODE_OPTIONS", "NODE_PATH"].includes(
+            key.toUpperCase(),
+          )
+        ) {
+          delete env[key];
+        }
+      }
+      env.BIOME_BINARY = biomeBinary;
+    }
     const proc = spawn(command, args, {
       stdio: ["ignore", "pipe", "pipe"],
       ...(cwd ? { cwd } : {}),
+      ...(env ? { env } : {}),
     });
     let stdout = "";
     let stderr = "";
