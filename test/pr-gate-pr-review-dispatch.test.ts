@@ -206,6 +206,55 @@ function createInput(
 }
 
 describe("pr-review dispatch", () => {
+	it.each([
+		"issues",
+		"critical",
+		"unparseable",
+		"failed-validation",
+		"throws",
+		"dirty",
+		"aborted",
+	])(
+		"revokes an earlier PASS before a %s re-review and keeps publication blocked",
+		async (outcome) => {
+			const pi = createMockPi();
+			const report =
+				outcome === "critical"
+					? makeCriticalReport()
+					: outcome === "issues"
+						? makeIssuesReport()
+						: outcome === "unparseable"
+							? null
+							: outcome === "failed-validation"
+								? makePassReportWithFailedTestExecution()
+								: makePassReport();
+			const input = createInput(pi, { isReReview: true });
+			input.state.tokens.stampPass({
+				sha: HEAD_SHA,
+				passedAt: Date.now(),
+				reportStatus: "PASS",
+			});
+			const abort = new AbortController();
+			if (outcome === "aborted") abort.abort();
+			input.signal = abort.signal;
+			const reviewer = createMockReviewerExecution(report);
+			const dispatch = createPrReviewDispatch({
+				...createTestDeps(report),
+				isWorktreeClean: () => outcome !== "dirty",
+				reviewerExecution: {
+					async runAttempt(...args) {
+						expect(input.state.tokens.hasPass(HEAD_SHA)).toBe(false);
+						if (outcome === "throws") throw new Error("fixture failure");
+						return reviewer.runAttempt(...args);
+					},
+				},
+			});
+			const result = await dispatch.dispatch(input);
+			expect(result.blocked).toBe(true);
+			expect(input.state.tokens.hasPass(HEAD_SHA)).toBe(false);
+		},
+	);
+
 	const rejectedScopes = ["empty", "filtered", "oversized"];
 	it.each(rejectedScopes)("skips global reads: %s", async (scope) => {
 		const loadPolicy = vi.fn(() => parseReviewValidationPolicy({}));

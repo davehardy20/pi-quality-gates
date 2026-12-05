@@ -265,6 +265,9 @@ export function createReviewCoordinator(
 				};
 			}
 
+			// Revoke immediately, including kickoff refusals before dispatch runs.
+			if (baseRef && headSha) state.tokens.invalidate(headSha);
+
 			if (!isLinterClean(ctx)) {
 				return {
 					...base,

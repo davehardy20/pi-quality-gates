@@ -19,6 +19,7 @@ import {
 	type DiffFilterOptions,
 	extractOriginalTask,
 	gatherDiff,
+	listChangedFilesSinceBase,
 } from "../shared/review-scope.js";
 import { hasCriticalSecurityFinding } from "../shared/review-severity.js";
 import type { ReviewReport } from "../shared/review-types.js";
@@ -36,7 +37,6 @@ import {
 } from "./pr-review-config.js";
 import {
 	classifyReviewerFailure,
-	createBoundedTextCapture,
 	type ReviewerExecution,
 	type ReviewerResult,
 	reviewDeadlineExceeded,
@@ -290,47 +290,7 @@ async function defaultListChangedFiles(
 	cwd: string,
 	baseRef: string,
 ): Promise<string[]> {
-	const { spawn } = await import("node:child_process");
-	return new Promise((resolve, reject) => {
-		const proc = spawn("git", ["diff", "--name-only", `${baseRef}..HEAD`], {
-			cwd,
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-		const stdout = createBoundedTextCapture(262_144);
-		const stderr = createBoundedTextCapture(65_536);
-		proc.stdout.on("data", (data: Buffer) => {
-			stdout.append(data.toString());
-		});
-		proc.stderr.on("data", (data: Buffer) => {
-			stderr.append(data.toString());
-		});
-		proc.on("close", (code) => {
-			const stderrValue = stderr.value();
-			if (stdout.overflowed() || stderr.overflowed()) {
-				reject(
-					new Error(
-						`git diff --name-only ${baseRef}..HEAD exceeded bounded output limits`,
-					),
-				);
-				return;
-			}
-			if (code !== 0) {
-				reject(
-					new Error(
-						`git diff --name-only ${baseRef}..HEAD exited ${code ?? 0}${stderrValue ? `: ${stderrValue.trim()}` : ""}`,
-					),
-				);
-				return;
-			}
-			resolve(
-				stdout
-					.value()
-					.split("\n")
-					.map((l) => l.trim())
-					.filter((l) => l.length > 0),
-			);
-		});
-	});
+	return listChangedFilesSinceBase(cwd, baseRef);
 }
 
 function truncateReviewDiagnostic(
@@ -816,6 +776,9 @@ export function createPrReviewDispatch(
 				message: `HEAD ${headSha} already has a PASS token. Push will be allowed.`,
 			};
 		}
+
+		// An intentional re-review supersedes every earlier decision for this HEAD.
+		if (input.isReReview) state.tokens.invalidate(headSha);
 
 		if (!isLinterClean(ctx)) {
 			return {

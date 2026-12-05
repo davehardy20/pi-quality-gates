@@ -105,9 +105,10 @@ export async function filterGitignoredFiles(
 	// Use `git check-ignore --stdin -z` for NUL-separated I/O.
 	// With -z, stdin expects NUL-separated paths and output is NUL-separated too.
 	const filesInput = files.join("\0");
-	const result = await runReadonlyCommandWithInput(
-		`git check-ignore --stdin -z`,
+	const result = await runGit(
+		["check-ignore", "--stdin", "-z"],
 		cwd,
+		[0, 1],
 		filesInput,
 	);
 
@@ -120,10 +121,7 @@ export async function filterGitignoredFiles(
 
 	// Parse NUL-separated ignored paths
 	const ignoredSet = new Set(
-		result.stdout
-			.split("\0")
-			.map((p) => p.trim())
-			.filter((p) => p.length > 0),
+		result.stdout.split("\0").filter((p) => p.length > 0),
 	);
 
 	// Keep files that are NOT ignored
@@ -203,11 +201,20 @@ export async function gatherDiff(
 		return { text: "", truncated: false, omittedLines: 0 };
 	}
 
-	const baseSpec = baseRef ? `${baseRef}..HEAD` : "HEAD";
+	const baseSpec = baseRef
+		? `${await resolveCommit(cwd, baseRef)}..HEAD`
+		: "HEAD";
 
 	// First try `git diff <base> -- <files>` for tracked files
-	const headResult = await runReadonlyCommand(
-		`git diff ${baseSpec} -- ${filteredFiles.map((f) => shellQuote(f)).join(" ")}`,
+	const headResult = await runGit(
+		[
+			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
+			baseSpec,
+			"--",
+			...filteredFiles,
+		],
 		cwd,
 	);
 
@@ -215,9 +222,10 @@ export async function gatherDiff(
 	const untracked: string[] = [];
 	for (const file of filteredFiles) {
 		// Check if the file is tracked by git
-		const tracked = await runReadonlyCommand(
-			`git ls-files --error-unmatch ${shellQuote(file)} 2>/dev/null`,
+		const tracked = await runGit(
+			["ls-files", "--error-unmatch", "--", file],
 			cwd,
+			[0, 1],
 		);
 		if (tracked.exitCode !== 0) {
 			untracked.push(file);
@@ -228,9 +236,18 @@ export async function gatherDiff(
 
 	// Add full content for untracked files
 	for (const file of untracked) {
-		const content = await runReadonlyCommand(
-			`git diff --no-index /dev/null ${shellQuote(file)}`,
+		const content = await runGit(
+			[
+				"diff",
+				"--no-index",
+				"--no-ext-diff",
+				"--no-textconv",
+				"--",
+				"/dev/null",
+				file,
+			],
 			cwd,
+			[0, 1],
 		);
 		if (content.exitCode === 0 || content.exitCode === 1) {
 			diff += `\n${content.stdout}`;
@@ -268,9 +285,14 @@ export async function resolveMergeBase(
 	head: string,
 	base: string,
 ): Promise<string> {
-	const result = await runReadonlyCommand(
-		`git merge-base ${shellQuote(head)} ${shellQuote(base)}`,
+	const result = await runGit(
+		[
+			"merge-base",
+			await resolveCommit(cwd, head),
+			await resolveCommit(cwd, base),
+		],
 		cwd,
+		[0, 1],
 	);
 	return result.exitCode === 0 ? result.stdout.trim() : "";
 }
@@ -304,16 +326,30 @@ function countNumstatLines(stdout: string): number {
 }
 
 async function isTrackedFile(file: string, cwd: string): Promise<boolean> {
-	const result = await runReadonlyCommand(
-		`git ls-files --error-unmatch ${shellQuote(file)} 2>/dev/null`,
+	const result = await runGit(
+		["ls-files", "--error-unmatch", "--", file],
 		cwd,
+		[0, 1],
 	);
 	return result.exitCode === 0;
 }
 
 async function countFileLines(file: string, cwd: string): Promise<number> {
-	const wc = await runReadonlyCommand(`wc -l < ${shellQuote(file)}`, cwd);
-	return wc.exitCode === 0 ? Number.parseInt(wc.stdout.trim(), 10) || 0 : 0;
+	const result = await runGit(
+		[
+			"diff",
+			"--no-index",
+			"--numstat",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--",
+			"/dev/null",
+			file,
+		],
+		cwd,
+		[0, 1],
+	);
+	return countNumstatLines(result.stdout);
 }
 
 async function countUntrackedFileLines(
@@ -336,21 +372,30 @@ export async function countDiffLinesFast(
 ): Promise<number> {
 	if (files.length === 0) return 0;
 
-	const baseSpec = baseRef ? `${baseRef}..HEAD` : "HEAD";
+	const baseSpec = baseRef
+		? `${await resolveCommit(cwd, baseRef)}..HEAD`
+		: "HEAD";
 
 	// --numstat: "added\tdeleted\tfilename" — no diff body, just counts
 	// --no-color: avoid ANSI escape codes
-	const result = await runReadonlyCommand(
-		`git diff --numstat --no-color ${baseSpec} -- ${files.map((f) => shellQuote(f)).join(" ")}`,
+	const result = await runGit(
+		[
+			"diff",
+			"--numstat",
+			"--no-color",
+			"--no-ext-diff",
+			"--no-textconv",
+			baseSpec,
+			"--",
+			...files,
+		],
 		cwd,
 	);
 
-	if (result.exitCode !== 0 || !result.stdout.trim()) {
-		// May be all new (untracked) files — fall back to wc -l per file
-		return countUntrackedFileLines(files, cwd);
-	}
-
-	return countNumstatLines(result.stdout);
+	return (
+		countNumstatLines(result.stdout) +
+		(await countUntrackedFileLines(files, cwd))
+	);
 }
 
 /**
@@ -528,56 +573,98 @@ export function toStructuredHunks(diff: string): string {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-function shellQuote(str: string): string {
-	return `'${str.replace(/'/g, "'\\''")}'`;
+/** NUL-delimited paths preserve Git filenames without shell or quote decoding. */
+export async function listChangedFilesSinceBase(
+	cwd: string,
+	baseRef: string,
+): Promise<string[]> {
+	const base = await resolveCommit(cwd, baseRef);
+	const result = await runGit(
+		[
+			"diff",
+			"--name-only",
+			"-z",
+			"--no-ext-diff",
+			"--no-textconv",
+			`${base}..HEAD`,
+			"--",
+		],
+		cwd,
+	);
+	return result.stdout.split("\0").filter(Boolean);
 }
 
-async function runReadonlyCommand(
-	command: string,
-	cwd: string,
-): Promise<{ stdout: string; exitCode: number }> {
-	return new Promise((resolve) => {
-		let stdout = "";
-		const proc = spawn("sh", ["-c", command], {
-			cwd,
-			shell: false,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-
-		proc.stdout.on("data", (data: Buffer) => {
-			stdout += data.toString();
-		});
-
-		proc.on("close", (code) => {
-			resolve({ stdout, exitCode: code ?? 0 });
-		});
-	});
+/** Refs are data, including valid names containing shell metacharacters. */
+async function resolveCommit(cwd: string, ref: string): Promise<string> {
+	const result = await runGit(
+		["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`],
+		cwd,
+	);
+	const sha = result.stdout.trim();
+	if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))
+		throw new Error("Git did not resolve a commit.");
+	return sha;
 }
 
-async function runReadonlyCommandWithInput(
-	command: string,
+/** Shell-free, bounded Git execution. Failed scope discovery never means clean. */
+async function runGit(
+	args: string[],
 	cwd: string,
-	stdin: string,
+	allowedCodes = [0],
+	stdin?: string,
 ): Promise<{ stdout: string; exitCode: number }> {
-	return new Promise((resolve) => {
-		let stdout = "";
-		// Parse command into args to avoid shell NUL-byte issues
-		const proc = spawn("sh", ["-c", command], {
-			cwd,
-			shell: false,
-			stdio: ["pipe", "pipe", "ignore"],
+	return new Promise((resolve, reject) => {
+		const chunks: Buffer[] = [];
+		let bytes = 0;
+		let failure: Error | undefined;
+		const proc = spawn(
+			"git",
+			[
+				args[0] === "check-ignore"
+					? "--no-literal-pathspecs"
+					: "--literal-pathspecs",
+				"--no-optional-locks",
+				...args,
+			],
+			{
+				cwd,
+				shell: false,
+				stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+			},
+		);
+		const fail = (message: string) => {
+			failure ??= new Error(message);
+			proc.kill("SIGKILL");
+		};
+		const timer = setTimeout(
+			() => fail("Git review scope command timed out."),
+			60_000,
+		);
+		proc.stdout?.on("data", (data: Buffer) => {
+			bytes += data.length;
+			if (bytes > 16 * 1024 * 1024)
+				fail("Git review scope output exceeded its limit.");
+			else if (!failure) chunks.push(data);
 		});
-
-		proc.stdout.on("data", (data: Buffer) => {
-			stdout += data.toString();
+		proc.on("error", () => {
+			failure ??= new Error("Git review scope command could not start.");
 		});
-
 		proc.on("close", (code) => {
-			resolve({ stdout, exitCode: code ?? 0 });
+			clearTimeout(timer);
+			if (failure) reject(failure);
+			else if (code === null || !allowedCodes.includes(code))
+				reject(
+					new Error(
+						`Git review scope command failed (exit ${code ?? "signal"}).`,
+					),
+				);
+			else
+				resolve({
+					stdout: Buffer.concat(chunks).toString("utf8"),
+					exitCode: code,
+				});
 		});
-
-		// Write stdin as a Buffer to preserve NUL bytes, then close
-		proc.stdin.write(Buffer.from(stdin, "utf8"));
-		proc.stdin.end();
+		proc.stdin?.on("error", () => fail("Git review scope input failed."));
+		if (stdin !== undefined) proc.stdin?.end(Buffer.from(stdin, "utf8"));
 	});
 }
