@@ -16,6 +16,7 @@ import { types } from "node:util";
 import {
 	CLOSED_REVIEWER_SAFE_TOOLS,
 	createClosedReviewerSession,
+	createValidationRootGuard,
 } from "./reviewer-closed-session.ts";
 
 // No CLI import, DefaultResourceLoader, global settings/auth store, or ambient
@@ -443,7 +444,7 @@ async function run(request) {
 		fail();
 	const customTools = [
 		...validatedReadTools(modules.sdk.createReadOnlyTools(cwd), cwd),
-		...safeTools,
+		...createValidationRootGuard(safeTools, cwd),
 	];
 	const tools = customTools.map((tool) => tool.name);
 	stage = "create-session";

@@ -1,0 +1,316 @@
+import { execFile } from "node:child_process";
+import {
+	chmod,
+	copyFile,
+	lstat,
+	mkdir,
+	mkdtemp,
+	opendir,
+	realpath,
+	rm,
+	symlink,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import {
+	createReviewDeadline,
+	type ReviewDeadline,
+} from "../shared/review-deadline.js";
+import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
+
+const execute = promisify(execFile);
+const contains = (root: string, file: string) => {
+	const path = relative(root, file);
+	return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+};
+
+/** Captured source plus a private copy of installed dependencies. No installs,
+ * original ignored build artifacts, settings, or credentials are copied. This
+ * isolates live-checkout edits; it is not an OS sandbox against the same user. */
+export async function createImmutableReviewCheckout(
+	source: string,
+	headSha: string,
+	deadline: ReviewDeadline,
+	signal?: AbortSignal,
+) {
+	const sourceRoot = await realpath(source);
+	const ownedRoot = await realpath(
+		await mkdtemp(join(tmpdir(), "pi-review-checkout-")),
+	);
+	const cwd = join(ownedRoot, "checkout");
+	let attempted = false;
+	const hooks = join(ownedRoot, "empty-hooks");
+	await mkdir(hooks, { mode: 0o700 });
+	let filterOverrides: string[] = [];
+	const guard = () => {
+		if (signal?.aborted || deadline.remainingMs() <= 0)
+			throw new Error("Immutable review checkout cancelled or timed out.");
+	};
+	const git = async (root: string, args: string[], cleanup = false) => {
+		if (!cleanup) guard();
+		return execute(
+			"git",
+			[
+				"-c",
+				`core.hooksPath=${hooks}`,
+				"-c",
+				"core.fsmonitor=false",
+				...filterOverrides,
+				...args,
+			],
+			{
+				cwd: root,
+				encoding: "utf8",
+				maxBuffer: 8 * 1024 * 1024,
+				timeout: cleanup
+					? 30_000
+					: Math.max(1, Math.min(60_000, deadline.remainingMs())),
+				...(!cleanup && signal ? { signal } : {}),
+			},
+		);
+	};
+	const dispose = async () => {
+		if (attempted) {
+			const worktrees = (
+				await git(sourceRoot, ["worktree", "list", "--porcelain", "-z"], true)
+			).stdout.split("\0");
+			if (worktrees.includes(`worktree ${cwd}`))
+				await git(sourceRoot, ["worktree", "remove", "--force", cwd], true);
+			attempted = false;
+		}
+		await rm(ownedRoot, { recursive: true, force: true });
+	};
+	try {
+		guard();
+		if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha))
+			throw new Error("A captured commit SHA is required for review.");
+		// Materializing a reviewed tree must not execute checkout hooks or
+		// repository-selected smudge/process filters on the host.
+		let filterKeys = "";
+		try {
+			filterKeys = (
+				await git(sourceRoot, [
+					"config",
+					"--name-only",
+					"--get-regexp",
+					"^filter\\..*\\.(clean|smudge|process|required)$",
+				])
+			).stdout;
+		} catch (error) {
+			if ((error as { code?: unknown }).code !== 1) throw error;
+		}
+		filterOverrides = filterKeys
+			.split("\n")
+			.filter(Boolean)
+			.flatMap((key) => {
+				if (
+					!/^filter\.[^\r\n\0=]+\.(clean|smudge|process|required)$/i.test(key)
+				)
+					throw new Error("Unsupported Git filter configuration.");
+				return [
+					"-c",
+					`${key}=${key.toLowerCase().endsWith(".required") ? "false" : ""}`,
+				];
+			});
+		attempted = true;
+		await git(sourceRoot, ["worktree", "add", "--detach", cwd, headSha]);
+		let entries = 0;
+		let bytes = 0;
+		const copyDependencies = async (
+			from: string,
+			to: string,
+			depth = 0,
+		): Promise<void> => {
+			guard();
+			if (++entries > 100_000 || depth > 64)
+				throw new Error("Review dependency copy exceeds its bounded scope.");
+			const stat = await lstat(from);
+			if (stat.isSymbolicLink()) {
+				const target = await realpath(from);
+				if (!contains(sourceRoot, target))
+					throw new Error(
+						"External dependency links need a repository-local installation for isolated review.",
+					);
+				// Workspace and package-manager links must resolve inside the captured
+				// checkout, never back into the live repository.
+				await symlink(join(cwd, relative(sourceRoot, target)), to);
+			} else if (stat.isDirectory()) {
+				await mkdir(to, { recursive: true, mode: 0o700 });
+				const directory = await opendir(from);
+				for await (const entry of directory) {
+					if (
+						[
+							".git",
+							".cache",
+							".vite",
+							".vite-temp",
+							".vitest",
+							".turbo",
+						].includes(entry.name)
+					)
+						continue;
+					await copyDependencies(
+						join(from, entry.name),
+						join(to, entry.name),
+						depth + 1,
+					);
+				}
+			} else if (stat.isFile()) {
+				bytes += stat.size;
+				if (stat.size > 64 * 1024 * 1024 || bytes > 1024 * 1024 * 1024)
+					throw new Error("Review dependency copy exceeds its byte limit.");
+				await copyFile(from, to);
+				await chmod(to, stat.mode & 0o777);
+			} else
+				throw new Error(
+					"Review dependencies contain an unsupported file kind.",
+				);
+		};
+		const tracked = (await git(cwd, ["ls-files", "-z"])).stdout.split("\0");
+		const owners = new Set([
+			".",
+			...tracked
+				.filter(
+					(file) => file === "package.json" || file.endsWith("/package.json"),
+				)
+				.map(dirname),
+		]);
+		for (const owner of owners) {
+			const installed = join(sourceRoot, owner, "node_modules");
+			try {
+				await lstat(installed);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw error;
+			}
+			const destination = join(cwd, owner, "node_modules");
+			try {
+				await lstat(destination);
+				throw new Error(
+					"Captured node_modules must not contain tracked files or links.",
+				);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+			await copyDependencies(installed, destination);
+		}
+		guard();
+		return {
+			cwd: await realpath(cwd),
+			async assertUnchanged() {
+				guard();
+				const current = (await git(cwd, ["rev-parse", "HEAD"])).stdout.trim();
+				if (current !== headSha)
+					throw new Error("Captured review HEAD changed.");
+				await git(cwd, [
+					"diff",
+					"--quiet",
+					"--no-ext-diff",
+					"--no-textconv",
+					"HEAD",
+					"--",
+				]);
+			},
+			dispose,
+		};
+	} catch (error) {
+		try {
+			await dispose();
+		} catch {
+			throw new Error(
+				`Review checkout cleanup failed; retained at ${ownedRoot}.`,
+				{ cause: error },
+			);
+		}
+		throw error;
+	}
+}
+
+function unavailable(message: string): ReviewerResult {
+	return {
+		report: null,
+		rawOutput: message,
+		stderr: message,
+		exitCode: 1,
+		timedOut: false,
+		command: "immutable-review-checkout",
+	};
+}
+
+/** Wrap the host bridge once, outside its model retry loop. The caller's real
+ * context/auth authority stays intact; only execution paths point to the copy. */
+export function createImmutableReviewerExecution(
+	inner: ReviewerExecution,
+): ReviewerExecution {
+	return {
+		inspectRepositoryDirectly: inner.inspectRepositoryDirectly,
+		async runAttempt(input, ctx) {
+			const deadline =
+				input.deadline ?? createReviewDeadline(input.config.timeoutMs);
+			let checkout:
+				| Awaited<ReturnType<typeof createImmutableReviewCheckout>>
+				| undefined;
+			let result: ReviewerResult;
+			try {
+				checkout = await createImmutableReviewCheckout(
+					input.cwd,
+					input.headSha ?? "",
+					deadline,
+					input.signal,
+				);
+				const source = await realpath(input.cwd);
+				const checkoutCwd = checkout.cwd;
+				const remap = (path: string) => {
+					const absolute = resolve(path);
+					if (!contains(source, absolute))
+						throw new Error("Validation cwd escapes the source repository.");
+					return join(checkoutCwd, relative(source, absolute));
+				};
+				// Plans are bounded parent-generated instructions with JSON paths.
+				let testPlan = input.testPlan;
+				for (const root of new Set([input.cwd, source]))
+					testPlan = testPlan?.replaceAll(
+						JSON.stringify(root).slice(1, -1),
+						JSON.stringify(checkout.cwd).slice(1, -1),
+					);
+				result = await inner.runAttempt(
+					{
+						...input,
+						deadline,
+						cwd: checkout.cwd,
+						sourceCwd: input.sourceCwd ?? source,
+						testPlan,
+						task: `${input.task}\n\nReview and validate the captured commit only in ${checkout.cwd}. The live checkout is not validation evidence.`,
+						requiredVitestCalls: input.requiredVitestCalls?.map((call) => ({
+							...call,
+							cwd: remap(call.cwd),
+						})),
+					},
+					ctx,
+				);
+				if (result.pid && result.terminationConfirmed !== true)
+					return {
+						...result,
+						report: null,
+						rawOutput: `Reviewer PID ${result.pid} termination is unconfirmed; checkout retained at ${checkout.cwd}. No PASS.`,
+					};
+				await checkout.assertUnchanged();
+			} catch (error) {
+				result = unavailable(
+					`Immutable review refused: ${error instanceof Error ? error.message : "checkout failure"}`,
+				);
+			}
+			if (checkout) {
+				try {
+					await checkout.dispose();
+				} catch {
+					return unavailable(
+						`Review checkout cleanup failed; retained at ${checkout.cwd}. No PASS.`,
+					);
+				}
+			}
+			return result;
+		},
+	};
+}
