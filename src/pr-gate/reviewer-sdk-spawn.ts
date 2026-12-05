@@ -320,7 +320,18 @@ export function createSdkReviewerLauncher(
 					...(record(auth.headers) ? auth.headers : {}),
 				};
 				phase = "owned-bootstrap";
-				root = realpathSync(await mkdtemp(join(tmpdir(), "pi-reviewer-sdk-")));
+				// The worker makes this private root its TMPDIR before SDK import.
+				// Leave room for validation fixtures' nested Unix socket paths, even
+				// when the caller's platform TMPDIR is already close to their limit.
+				const temporary = realpathSync(
+					process.platform === "win32" ? tmpdir() : "/tmp",
+				);
+				root = realpathSync(await mkdtemp(join(temporary, "qgr-")));
+				if (
+					process.platform !== "win32" &&
+					Buffer.byteLength(root, "utf8") > 32
+				)
+					fail();
 				const boot = join(root, "bootstrap");
 				await mkdir(boot, { mode: 0o700 });
 				await writeFile(join(boot, "package.json"), '{"type":"module"}', {
@@ -364,7 +375,7 @@ export function createSdkReviewerLauncher(
 				const environment: Record<string, string> = {
 					NODE_DISABLE_COMPILE_CACHE: "1",
 					JITI_FS_CACHE: "false",
-					TMPDIR: realpathSync(tmpdir()),
+					TMPDIR: temporary,
 				};
 				for (const name of [
 					"HOME",
@@ -457,7 +468,9 @@ export function createSdkReviewerLauncher(
 					signal,
 					deadline,
 					spawnSdk,
-					failureDirectory ?? root,
+					// Default diagnostics use their own private directory under the
+					// parent's temp base; the short worker root may live outside it.
+					failureDirectory,
 					{
 						command: node.path,
 						args: [
