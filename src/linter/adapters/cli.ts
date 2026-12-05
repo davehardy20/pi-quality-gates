@@ -44,6 +44,9 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
         report: `--- ${result.name} (${result.fileCount} file${result.fileCount === 1 ? "" : "s"}) ---\n${result.output}`,
         affectedFiles: result.kind === "findings" ? result.affectedFiles : [],
         signature: result.output,
+        ...(result.kind === "tool-error"
+          ? { hasToolErrors: true, toolErrorFiles: filePaths }
+          : {}),
       };
     },
   };

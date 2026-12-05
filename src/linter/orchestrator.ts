@@ -504,7 +504,12 @@ export function createLinterOrchestrator(
 			const cleanSet = new Set(verifiedClean);
 			for (const file of checked.length ? checked : filesToLint) {
 				if (cleanSet.has(file)) continue;
-				unresolved.set(file, { kind: result.kind, report: result.report });
+				unresolved.set(file, {
+					kind: result.toolErrorFiles?.includes(file)
+						? "tool-error"
+						: result.kind,
+					report: result.report,
+				});
 				state.recentlyClean.delete(file);
 			}
 		}

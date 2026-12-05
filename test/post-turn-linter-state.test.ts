@@ -125,6 +125,64 @@ describe("post-turn linter state transitions", () => {
 		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
 	});
 
+	it("does not retain a valid sibling after only the offending file is fixed", async () => {
+		let fail = true;
+		const pipeline = createLinterPipeline({
+			cwd: "/repo",
+			adapters: [
+				{
+					name: "fixture",
+					key: "api:markdownlint",
+					run: async (files) => (fail ? findings(files) : clean(files)),
+				},
+			],
+			loadConfig: () => ({
+				...DEFAULT_CONFIG,
+				linters: { ".ts": { type: "api" as const, name: "markdownlint" } },
+			}),
+		});
+		const f = await fixture(pipeline.runChecks);
+		await f.turn([a, "/repo/valid.ts"]);
+		fail = false;
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it.each(["findings", "tool-error"] as const)(
+		"does not let clean LSP mask CLI %s",
+		async (kind) => {
+			const pipeline = createLinterPipeline({
+				cwd: "/repo",
+				adapters: [
+					{
+						name: "cli",
+						key: "api:markdownlint",
+						run: async (files) =>
+							kind === "findings"
+								? findings(files)
+								: {
+										...clean(files),
+										kind,
+										report: "tool failed",
+										signature: "error",
+									},
+					},
+					{ name: "lsp", key: "lsp", run: async (files) => clean(files) },
+				],
+				loadConfig: () => ({
+					...DEFAULT_CONFIG,
+					linters: { ".ts": { type: "api" as const, name: "markdownlint" } },
+				}),
+			});
+			const f = await fixture(pipeline.runChecks);
+			await f.turn([a]);
+			await f.turn([b]);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.queue([a]);
+			expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		},
+	);
+
 	it("runs queued changes after cooldown without requiring another turn", async () => {
 		vi.useFakeTimers();
 		const f = await fixture(async (files) => clean(files), 15_000);

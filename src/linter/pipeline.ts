@@ -24,6 +24,7 @@ import type {
 	LinterConfig,
 	LinterDefinition,
 	LspDiagnosticsConfig,
+	ValidationOutcome,
 } from "./types.js";
 
 export type { LinterAdapter } from "./adapters/types.js";
@@ -97,24 +98,52 @@ export function createLinterPipeline(
 			config,
 		);
 
+		const blockedFiles = new Set<string>();
+		function annotate(
+			outcome: ValidationOutcome,
+			paths: string[],
+		): ValidationOutcome {
+			const implicated = new Set(outcome.affectedFiles);
+			const errors = outcome.toolErrorFiles?.length
+				? outcome.toolErrorFiles
+				: outcome.kind === "tool-error" || outcome.hasToolErrors
+					? paths
+					: [];
+			for (const file of errors) blockedFiles.add(file);
+			if (outcome.kind === "findings") {
+				for (const file of implicated.size ? implicated : paths)
+					blockedFiles.add(file);
+			}
+			const errorSet = new Set(errors);
+			const cleanFiles =
+				(outcome.kind === "tool-error" && !outcome.toolErrorFiles?.length) ||
+				(outcome.kind === "findings" && !implicated.size)
+					? []
+					: paths.filter(
+							(file) => !implicated.has(file) && !errorSet.has(file),
+						);
+			return { ...outcome, cleanFiles, toolErrorFiles: errors };
+		}
 		const results = await Promise.all(
-			Array.from(groups.entries()).map(async ([adapter, paths]) => {
-				const outcome = await adapter.run(paths, cwd);
-				return {
-					...outcome,
-					cleanFiles: outcome.kind === "clean" ? paths : [],
-				};
-			}),
+			Array.from(groups.entries()).map(async ([adapter, paths]) =>
+				annotate(await adapter.run(paths, cwd), paths),
+			),
 		);
 
 		let lspCheckedFiles: string[] = [];
-		let lspFailed = false;
 		if (lspAdapter) {
 			const lspResult = await lspAdapter.run(filteredFiles, cwd);
 			lspCheckedFiles = lspResult.checkedFiles ?? [];
-			lspFailed = lspResult.kind !== "clean";
-			lspResult.cleanFiles = lspResult.kind === "clean" ? lspCheckedFiles : [];
-			results.push({ ...lspResult, cleanFiles: lspResult.cleanFiles ?? [] });
+			// A failed startup can have no checked files; its attempted coverage
+			// must still prevent another validator from overriding the failure.
+			const scope =
+				lspResult.kind === "tool-error" || lspResult.hasToolErrors
+					? normalizeAndSortPaths([
+							...lspCheckedFiles,
+							...(lspResult.toolErrorFiles ?? filteredFiles),
+						])
+					: lspCheckedFiles;
+			results.push(annotate(lspResult, scope));
 		}
 
 		const merged = mergeValidationOutcomes({
@@ -129,13 +158,12 @@ export function createLinterPipeline(
 		const skippedFiles = normalizeAndSortPaths(
 			filteredFiles.filter((filePath) => !checkedSet.has(filePath)),
 		);
-		// A failed validator must never contribute cacheable clean files. When
-		// LSP fails, conservatively recheck the whole batch next time.
-		const cleanFiles = lspFailed
-			? []
-			: normalizeAndSortPaths(
-					results.flatMap((result) => result.cleanFiles ?? []),
-				);
+		// Every validator covering a file must succeed. A clean LSP result
+		// cannot override CLI findings or missing-tool coverage on that file.
+		const cleanFiles = normalizeAndSortPaths(
+			results.flatMap((result) => result.cleanFiles ?? []),
+		).filter((file) => !blockedFiles.has(file));
+
 		const outcome = { ...merged, checkedFiles, skippedFiles, cleanFiles };
 
 		if (outcome.kind !== "findings") {
