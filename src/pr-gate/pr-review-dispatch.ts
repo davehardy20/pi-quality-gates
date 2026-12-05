@@ -1002,7 +1002,7 @@ export function createPrReviewDispatch(
 
 			// ISSUES
 			// C6: opt-in below-threshold auto-PASS. CRITICAL security already
-			// escalated and test-execution FAIL already returned above, so here only
+			// escalated above. Explicit test-execution PASS is still required; only
 			// a NIT-only ISSUES report can qualify. Let the pure gate core decide
 			// (and stamp) so there is one source of truth for auto-PASS.
 			if (state.config.autoPassOnNitOnly === true) {

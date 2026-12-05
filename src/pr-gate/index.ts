@@ -55,7 +55,7 @@ export interface PrGateConfig {
 	gatedActions: ReadonlySet<string>;
 	/**
 	 * Opt-in below-threshold auto-PASS (C6). When true, a review that returns
-	 * only NIT-level findings (no CRITICAL/WARNING) and no test-execution FAIL
+	 * only NIT-level findings (no CRITICAL/WARNING) and an explicit test-execution PASS
 	 * auto-stamps a PASS token instead of blocking. Default OFF — the gate
 	 * fails closed on ISSUES. See `decidePushGate` / `autoPassOnNitOnly`.
 	 */

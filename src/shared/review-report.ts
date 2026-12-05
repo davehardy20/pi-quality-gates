@@ -221,9 +221,8 @@ function parseFindings(reportText: string): Finding[] {
  * Accepts the reviewer's free-form effort estimate and normalizes it to a
  * whole number of minutes. Tolerates forms like `5`, `5min`, `5 min`,
  * `~5`, or `N/A`/`unknown`. Returns `{}` (no field) when the estimate is
- * absent or unparseable, keeping the schema field strictly optional, and
- * `{ effort: null }` only when the reviewer explicitly writes a blank/
- * not-applicable value.
+ * absent, `{ effort: null }` for not-applicable or unparseable values, and
+ * `{ effort: minutes }` for a non-negative numeric estimate.
  */
 function parseEffortField(raw: string): { effort?: number | null } {
 	if (!raw) return {};
@@ -254,10 +253,6 @@ function extractField(block: string, fieldName: string): string {
 	return match?.[1]?.trim() ?? "";
 }
 
-/**
- * Parse a list section (bullet points under a ### heading).
- * Returns an array of the bullet point contents.
- */
 /**
  * Parse the file path from a File field value, stripping any line number suffix.
  * Returns the file path and optionally the line number.

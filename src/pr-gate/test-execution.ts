@@ -148,8 +148,57 @@ export function detectTypeScriptTestFramework(
 	return "vitest";
 }
 
-/** Matches `--import <spec>` (space or `=` form) in an npm test script. */
-const IMPORT_SPEC_PATTERN = /--import[=\s]+([^\s]+)/;
+/** Bounded literal argv parsing only: never evaluates shell/config text. */
+function literalNodeScriptTokens(script: string): string[] {
+	if (script.length > 16_384)
+		throw new Error("Node runtime script exceeds its bounded scope.");
+	const tokens: string[] = [];
+	let token = "";
+	let started = false;
+	let quote = "";
+	for (let i = 0; i < script.length; i++) {
+		const char = script[i];
+		if (quote === "'") {
+			if (char === "'") quote = "";
+			else token += char;
+			continue;
+		}
+		if (char === "\\") {
+			const next = script[++i];
+			if (!next || next === "\n" || next === "\r")
+				throw new Error("Unsupported Node runtime script escape.");
+			// Double quotes only consume shell-defined escapes; other backslashes
+			// remain literal. Outside quotes, escape the next literal character.
+			if (quote && !['"', "\\", "$", "`"].includes(next)) token += "\\";
+			token += next;
+			started = true;
+			continue;
+		}
+		if (
+			char === "$" ||
+			char === "`" ||
+			(!quote && /[;&|<>()#~\r\n]/.test(char))
+		)
+			throw new Error("Unsupported shell grammar in Node runtime script.");
+		if (quote) {
+			if (char === quote) quote = "";
+			else token += char;
+		} else if (char === "'" || char === '"') {
+			quote = char;
+			started = true;
+		} else if (/\s/.test(char)) {
+			if (started) tokens.push(token);
+			token = "";
+			started = false;
+		} else {
+			token += char;
+			started = true;
+		}
+	}
+	if (quote) throw new Error("Unterminated quote in Node runtime script.");
+	if (started) tokens.push(token);
+	return tokens;
+}
 
 /**
  * Detect the project runtime import to preserve on every `run_node_test`
@@ -166,8 +215,37 @@ export function detectNodeTestLoader(
 	const pkg = readPackageJson(cwd);
 	if (!pkg) return undefined;
 	const testScript = pkg.scripts?.test ?? "";
-	const scriptMatch = testScript.match(IMPORT_SPEC_PATTERN);
-	if (scriptMatch) return scriptMatch[1];
+	if (/--(?:import|(?:experimental-)?loader)\b/.test(testScript)) {
+		const tokens = literalNodeScriptTokens(testScript);
+		if (!/^node(?:\.exe)?$/.test(path.basename(tokens[0] ?? "")))
+			throw new Error("Unsupported Node runtime script command.");
+		const imports: string[] = [];
+		for (let i = 1; i < tokens.length; i++) {
+			const token = tokens[i];
+			if (token === "--") break;
+			if (/^--(?:experimental-)?loader(?:=|$)/.test(token))
+				throw new Error(
+					"Required Node loader runtime is unsupported; use an explicit import runtime.",
+				);
+			if (token !== "--import" && !token.startsWith("--import=")) continue;
+			const specifier =
+				token === "--import" ? tokens[++i] : token.slice("--import=".length);
+			if (
+				!specifier ||
+				specifier.startsWith("-") ||
+				/[\0\r\n*?[\]{}]/.test(specifier)
+			)
+				throw new Error(
+					"Required Node import runtime is missing or unsupported.",
+				);
+			imports.push(specifier);
+		}
+		if (imports.length !== 1)
+			throw new Error(
+				"Required Node import runtime must contain exactly one literal import.",
+			);
+		return imports[0];
+	}
 	const dev = pkg.devDependencies ?? {};
 	// Only tsx can be confidently surfaced for `--import`; ts-node registers via
 	// `--loader ts-node/esm` (a different mechanism), so it is not inferred here.
@@ -401,7 +479,13 @@ function buildTestCommands(
 	unfilteredChangedFiles: string[],
 ): TestExecutionPlan {
 	const ecosystem = detectProjectEcosystem(cwd);
-	const testFiles = changedFiles.filter(isTestFile);
+	const testFiles = changedFiles.filter((file) =>
+		ecosystem === "python"
+			? /^(?:test_.*|.*_test)\.py$/.test(
+					path.posix.basename(file.replaceAll("\\", "/")),
+				)
+			: isTestFile(file),
+	);
 
 	switch (ecosystem) {
 		case "typescript": {

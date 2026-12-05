@@ -67,6 +67,32 @@ function passReport(): string {
 }
 
 describe("createOrchestratorReviewerExecution", () => {
+	it("delivers execution-policy tracing through the actual parent dispatch sink", async () => {
+		const sendUserMessage = vi.fn();
+		const bridge = createOrchestratorReviewerExecution({
+			getActiveTools: () => ["orchestrate"],
+			sendUserMessage,
+		});
+		const pending = bridge.reviewerExecution.runAttempt(makeAttemptInput());
+		expect(sendUserMessage).toHaveBeenCalledWith(
+			expect.stringContaining(
+				"declaration -> compiler/normalization -> dispatch/preflight -> spawn/runtime",
+			),
+			{ deliverAs: "followUp" },
+		);
+		const instruction = sendUserMessage.mock.calls[0][0];
+		expect(instruction).toContain(
+			"Contradictory hard requirements must fail closed",
+		);
+		expect(instruction).toContain("enforcement sink");
+		const requestId = bridge.getStatus().pending[0].requestId;
+		bridge.handleToolResult({
+			toolName: "orchestrate",
+			input: { agentType: "verifier", profile: "pr-review", task: requestId },
+			content: [{ type: "text", text: passReport() }],
+		});
+		await pending;
+	});
 	it("refuses before dispatch without a trusted execution deadline adapter", async () => {
 		const sendUserMessage = vi.fn();
 		const bridge = createBridge({
@@ -370,7 +396,7 @@ describe("createOrchestratorReviewerExecution", () => {
 		expect(instruction).toContain("safe validation runners");
 		// Host safety: package scripts from the reviewed checkout must never run on the host.
 		expect(instruction).toMatch(/do NOT run package scripts/);
-		expect(instruction).not.toContain("sandbox");
+		expect(instruction).not.toContain("container_safe");
 		expect(instruction).not.toContain("Apple");
 		expect(instruction).toContain(
 			"Treat the supplied changed-file list as the authoritative filtered review scope",
