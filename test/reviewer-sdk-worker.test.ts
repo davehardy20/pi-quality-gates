@@ -17,6 +17,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
 import { createSdkReviewerLauncher } from "../src/pr-gate/reviewer-sdk-spawn.js";
+import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
 // Fabricated SDK/credentials only. These tests never import the installed SDK,
 // call a model, inspect private application state, or grant startup admission.
@@ -410,7 +411,10 @@ function supervisedFixture(
 			getApiKeyAndHeaders: resolveAuth,
 		},
 	} as unknown as ExtensionContext;
-	const config = { ...PR_REVIEW_CONFIG, model: "fixture/fixed-model" };
+	const config: typeof PR_REVIEW_CONFIG = {
+		...PR_REVIEW_CONFIG,
+		model: "fixture/fixed-model",
+	};
 	const attempt = {
 		task: f.request.task,
 		files: ["fixed.ts"],
@@ -439,10 +443,39 @@ function supervisedFixture(
 			config,
 			f.request.cwd,
 		);
-	return { ...f, resolveAuth, spawnProcess, run };
+	return { ...f, resolveAuth, spawnProcess, run, config };
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("rejects a registry alias that resolves an eligible selector to the author model", async () => {
+		const f = supervisedFixture();
+		Object.assign(
+			f.config,
+			selectIndependentReviewerModels(
+				["fixture/fixed-model"],
+				[{ provider: "fixture", id: "author" }],
+			),
+		);
+		f.request.model.id = "author";
+		const result = await f.run();
+		expect(result.report).toBeNull();
+		expect(f.resolveAuth).not.toHaveBeenCalled();
+		expect(f.spawnProcess).not.toHaveBeenCalled();
+	});
+
+	it("preserves explicit eligible model selection through the SDK registry", async () => {
+		const f = supervisedFixture();
+		Object.assign(
+			f.config,
+			selectIndependentReviewerModels(
+				["fixture/fixed-model"],
+				[{ provider: "fixture", id: "author" }],
+			),
+		);
+		const result = await f.run();
+		if (result.sidecarPath) roots.push(result.sidecarPath);
+		expect(result.report?.status).toBe("PASS");
+	});
 	it("accepts SDK 1.7.0 through parent validation and closed worker startup", async () => {
 		const f = supervisedFixture(false, { sdkVersion: "1.7.0" });
 		const result = await f.run();
