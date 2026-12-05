@@ -174,6 +174,8 @@ export async function runQueuedLspChecks(
 			const message = error instanceof Error ? error.message : String(error);
 			outcomes.push({
 				kind: "tool-error",
+				hasToolErrors: true,
+				toolErrorFiles: filesToSync,
 				report: `LSP error: ${message}`,
 				affectedFiles: [],
 				signature: JSON.stringify({ error: message }),
@@ -200,12 +202,21 @@ function mergeLspOutcomes(outcomes: ValidationOutcome[]): ValidationOutcome {
 	const toolErrors = outcomes.filter(
 		(outcome) => outcome.kind === "tool-error",
 	);
+	const errorMetadata = toolErrors.length
+		? {
+				hasToolErrors: true,
+				toolErrorFiles: normalizeAndSortPaths(
+					toolErrors.flatMap((outcome) => outcome.toolErrorFiles ?? []),
+				),
+			}
+		: {};
 	const checkedFiles = normalizeAndSortPaths(
 		outcomes.flatMap((outcome) => outcome.checkedFiles ?? []),
 	);
 
 	if (findings.length > 0) {
 		return {
+			...errorMetadata,
 			kind: "findings",
 			report: [...findings, ...toolErrors]
 				.map((outcome) => outcome.report)
@@ -220,6 +231,7 @@ function mergeLspOutcomes(outcomes: ValidationOutcome[]): ValidationOutcome {
 
 	if (toolErrors.length > 0) {
 		return {
+			...errorMetadata,
 			kind: "tool-error",
 			report: toolErrors.map((outcome) => outcome.report).join("\n\n"),
 			affectedFiles: [],

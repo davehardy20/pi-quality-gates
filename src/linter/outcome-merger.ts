@@ -23,20 +23,32 @@ export function mergeValidationOutcomes(args: {
 	reportMode: ReportMode;
 	results: ValidationOutcome[];
 }): CombinedValidationOutcome {
-	const findings = args.results.filter(
-		(result) => result.kind === "findings" && result.report.trim().length > 0,
-	);
+	const findings = args.results.filter((result) => result.kind === "findings");
 	const toolErrors = args.results.filter(
-		(result) => result.kind === "tool-error" && result.report.trim().length > 0,
+		(result) => result.kind === "tool-error",
 	);
 	const cleanResults = args.results.filter((result) => result.kind === "clean");
 	const signature = buildCombinedSignature(args.results);
+	const errorMetadata =
+		toolErrors.length > 0 || args.results.some((result) => result.hasToolErrors)
+			? {
+					hasToolErrors: true,
+					toolErrorFiles: normalizeAndSortPaths(
+						args.results.flatMap((result) => result.toolErrorFiles ?? []),
+					),
+				}
+			: {};
 
 	if (findings.length > 0) {
 		return {
+			...errorMetadata,
 			kind: "findings",
 			report: [...findings, ...toolErrors]
-				.map((result) => result.report)
+				.map(
+					(result) =>
+						result.report ||
+						`Validator returned ${result.kind} without diagnostics.`,
+				)
 				.join("\n\n"),
 			affectedFiles: normalizeAndSortPaths(
 				findings.flatMap((result) => result.affectedFiles),
@@ -50,8 +62,15 @@ export function mergeValidationOutcomes(args: {
 
 	if (toolErrors.length > 0) {
 		return {
+			...errorMetadata,
 			kind: "tool-error",
-			report: toolErrors.map((result) => result.report).join("\n\n"),
+			report: toolErrors
+				.map(
+					(result) =>
+						result.report ||
+						`Validator returned ${result.kind} without diagnostics.`,
+				)
+				.join("\n\n"),
 			affectedFiles: [],
 			reportMode: args.reportMode,
 			signature,
