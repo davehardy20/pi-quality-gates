@@ -30,7 +30,12 @@ async function fixture(
 	run: (files: string[]) => Promise<CombinedValidationOutcome>,
 	cooldownMs = 0,
 ) {
-	const messages: Array<{ customType?: string; details?: unknown }> = [];
+	const messages: Array<{
+		customType?: string;
+		content?: string;
+		details?: unknown;
+	}> = [];
+	const reports: string[] = [];
 	const fixes: string[] = [];
 	const commands = new Map<
 		string,
@@ -64,7 +69,8 @@ async function fixture(
 			createPipeline: () => ({ runChecks }) as never,
 			setTimeout,
 			statSync: () => ({ mtimeMs: 1, size: 1 }),
-			writeLinterReportSidecar: async () => {
+			writeLinterReportSidecar: async ({ report }) => {
+				reports.push(report);
 				throw new Error("fixture sidecar unavailable");
 			},
 			recoverLinterReportSidecar: async () => {
@@ -97,12 +103,40 @@ async function fixture(
 		queue,
 		turn,
 		fixes,
+		reports,
 		manual: (args: string) =>
 			commands.get("post-turn-linter-run")?.handler(args, ctx),
 	};
 }
 
 describe("post-turn linter state transitions", () => {
+	it("removes a fixed file's diagnostics and excerpts from retained summaries and sidecars", async () => {
+		let first = true;
+		const f = await fixture(async (files) => {
+			if (!first) return clean(files);
+			first = false;
+			return {
+				...findings(files),
+				affectedFiles: [a, b],
+				report: `--- fixture (2 files) ---\n${a}:1:1 ERROR fixed-issue\n  fixed-detail\n${b}:2:1 ERROR pending-issue\n  pending-detail\n\n--- Code excerpts ---\n${a}:1-3\n\`\`\`text\n> 1 | fixed-source\n\`\`\`\n\n${b}:1-4\n\`\`\`text\n> 2 | pending-source\n\`\`\``,
+			};
+		});
+		await f.turn([a, b]);
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		const report = f.reports.at(-1);
+		expect(report).toContain("pending-issue");
+		expect(report).toContain("pending-detail");
+		expect(report).toContain("pending-source");
+		expect(report).not.toContain("fixed-");
+		expect(report).not.toContain(a);
+		const summary = f.messages
+			.filter((m) => m.customType === "post-turn-linter")
+			.at(-1);
+		expect(summary?.content).toContain("pending-issue");
+		expect(summary?.content).not.toContain("fixed-issue");
+	});
+
 	it("retains earlier findings when an unrelated batch is clean, then clears them after verification", async () => {
 		let fail = true;
 		const f = await fixture(async (files) =>

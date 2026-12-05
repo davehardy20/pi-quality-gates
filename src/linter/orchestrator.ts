@@ -12,6 +12,7 @@ import {
 	MAX_MODIFIED_FILES,
 } from "./core.js";
 import { createLinterPipeline, type LinterPipeline } from "./pipeline.js";
+import { retainFileReport } from "./report-builder.js";
 import {
 	buildSummaryFirstLintMessage,
 	deriveSessionId,
@@ -518,7 +519,7 @@ export function createLinterOrchestrator(
 							: result.toolErrorFiles?.includes(file)
 								? "tool-error"
 								: result.kind,
-					report: result.report,
+					report: retainFileReport(result.report, file, cwd()),
 					toolError:
 						result.kind === "tool-error" ||
 						result.toolErrorFiles?.includes(file),
@@ -749,9 +750,7 @@ export function createLinterOrchestrator(
 						"toolError" in item
 							? item.toolError === true
 							: item.kind === "tool-error",
-					report:
-						persistedLatestReport?.message ??
-						"Prior validation is unresolved; rerun the affected files.",
+					report: `Prior validation for ${item.file} is unresolved; rerun this file to refresh diagnostics.`,
 				});
 			break;
 		}
