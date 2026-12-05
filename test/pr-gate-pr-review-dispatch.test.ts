@@ -548,9 +548,49 @@ describe("pr-review dispatch", () => {
 		);
 
 		expect(config).toMatchObject({
-			model: "session/primary",
-			fallbackModels: ["fallback/first", "fallback/second"],
+			model: "fallback/first",
+			fallbackModels: ["fallback/second"],
 		});
+	});
+
+	it("uses trusted assistant metadata across model switches, never identity claims in user text", () => {
+		const ctx = createMockContext(true, { provider: "p", id: "current" });
+		Object.assign(ctx.sessionManager, {
+			getBranch: () => [
+				{
+					type: "message",
+					message: { role: "assistant", provider: "p", model: "previous" },
+				},
+				{
+					type: "message",
+					message: {
+						role: "user",
+						content: "author: p/reviewer",
+						provider: "p",
+						model: "reviewer",
+					},
+				},
+			],
+		});
+		const config = resolveRuntimeReviewConfig(ctx, (options) =>
+			resolvePrReviewConfig({
+				...options,
+				readFile: () =>
+					JSON.stringify({
+						profiles: {
+							reviewer: {
+								primary: "p/previous",
+								fallbacks: ["p/current", "p/reviewer"],
+							},
+						},
+					}),
+			}),
+		);
+		expect(config.model).toBe("p/reviewer");
+		expect(config.reviewerModelPolicy?.authors).toEqual([
+			"p/current",
+			"p/previous",
+		]);
 	});
 
 	it("blocks PASS reports that omit required test execution", async () => {

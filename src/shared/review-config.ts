@@ -1,4 +1,5 @@
 import type { AutoFixThreshold } from "./review-types.js";
+import type { ReviewerModelPolicy } from "./reviewer-model-policy.js";
 
 // ── Review Options (C4 toggles) ───────────────────────────────────────────
 
@@ -42,6 +43,8 @@ export interface ReviewConfig {
 	 * empty-output model failure (e.g. quota exhaustion, empty response).
 	 * Each is tried in order until a parseable review report is produced. */
 	fallbackModels?: string[];
+	/** Trusted parent-resolved author exclusions and ordered explicit candidates. */
+	reviewerModelPolicy?: ReviewerModelPolicy;
 	/** Minimum changed lines to trigger a review */
 	minChangedLines: number;
 	/** Whether the reviewer is enabled */

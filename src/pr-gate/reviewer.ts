@@ -21,6 +21,7 @@ import { parseReviewReport } from "../shared/review-report.js";
 import { type DiffFilterOptions, gatherDiff } from "../shared/review-scope.js";
 import { hasFindingsAboveThreshold } from "../shared/review-severity.js";
 import type { DiffCoverage, ReviewReport } from "../shared/review-types.js";
+import { isEligibleReviewerModel } from "../shared/reviewer-model-policy.js";
 import type { RequiredVitestCall } from "./reviewer-closed-session.js";
 import {
   ReviewerFailureOutputError,
@@ -458,6 +459,20 @@ export function createReviewerExecution(
       const runModel = async (
         model: string | null,
       ): Promise<ReviewerResult> => {
+        if (
+          input.config.reviewerModelPolicy &&
+          !isEligibleReviewerModel(model, input.config.reviewerModelPolicy)
+        ) {
+          return {
+            report: null,
+            rawOutput: "",
+            stderr:
+              "CANNOT_REVIEW: reviewer model is outside the independent candidate policy.",
+            exitCode: 1,
+            timedOut: false,
+            command: "(not spawned)",
+          };
+        }
         const remaining = deadline.remainingMs();
         if (remaining <= 0) return reviewDeadlineExceeded(deadline);
         const result = await spawn(

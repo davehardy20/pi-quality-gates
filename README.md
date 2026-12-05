@@ -318,6 +318,43 @@ keep the mutation smoke and math rendering/escaping compatibility checks when
 changing them. Remove each override once its parent supplies a patched range.
 Existing Markdownlint characterization tests retain the linter output contract.
 
+## Reviewer model independence
+
+Configure an ordered reviewer profile in `~/.pi/agent/model-fallbacks.json`:
+
+```json
+{
+  "profiles": {
+    "reviewer": {
+      "primary": "provider/reviewer-model",
+      "fallbacks": ["another-provider/fallback-model"]
+    }
+  }
+}
+```
+
+Selection excludes the active session model and every assistant model recorded
+in the current session branch. Provider/model comparisons trim whitespace and
+ignore case; selection preserves candidate order. User messages, task prose and
+repository files cannot declare author identity. The legacy `worker` profile
+remains supported when no `reviewer` profile exists. Without usable configuration,
+only distinct session-scoped fallback models are eligible. No eligible model
+means CANNOT_REVIEW; an implicit runtime default cannot grant PASS.
+
+Author provenance covers the current session, not the complete Git authorship
+history. When no author metadata is available, explicit candidates are allowed
+with an `unknown` diagnostic; independence is not claimed as verified. Selection
+diagnostics contain the selected identity and exclusion counts, never credentials.
+The host retry loop and the resolved SDK registry identity both enforce eligibility.
+
+The orchestrator bridge additionally requires an owner-injected deadline adapter
+declaring `modelSelectionProtocol: "reviewer-model-selection-v1"`. It must bind the
+registered ordered `modelPolicy` to selection and every retry, call
+`beforeAttempt(actualProviderAndModel)` before each spawn, and refuse unregistered
+work. An unavailable capability, excluded model or missing runtime verification
+refuses PASS. Prompt instructions and category defaults cannot supply this authority.
+
+
 ## Captured-commit host reviews
 
 The host bridge reviews a detached checkout of the captured HEAD. It copies
