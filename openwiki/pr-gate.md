@@ -229,7 +229,12 @@ borrowed access token; no OAuth record or refresh token is copied. Expiry refuse
 and requires a fresh parent-resolved attempt. Unsupported SDK versions, custom
 native providers, changed recipients and missing mandatory tools refuse without
 CLI fallback. SDK management/cache/temp paths are directed into the private child
-root before SDK import; this is not a filesystem or network sandbox.
+root before SDK import; this is not a filesystem or network sandbox. On POSIX,
+the launcher creates a mode-0700 `qgr-*` root under canonical `/tmp`, capped at
+32 UTF-8 bytes, rather than nesting under the caller's potentially long `TMPDIR`.
+This leaves room for nested validation fixtures and Unix sockets while keeping
+SDK temporary files inside the owned root. Windows retains the platform temp
+base. The parent process's environment is unchanged.
 
 `reviewer-closed-session.ts` constructs the session from explicit runtime ports.
 The worker emits a report only after a nonempty completed assistant answer and

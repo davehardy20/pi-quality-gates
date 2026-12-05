@@ -2,6 +2,7 @@ import { fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -44,6 +45,7 @@ const fixtureSafeTools = [
 ];
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	for (const root of roots.splice(0))
 		rmSync(root, { recursive: true, force: true });
 });
@@ -88,6 +90,7 @@ function fixture(
 		oauthOnly?: boolean;
 		missingRunner?: boolean | "run_ruff";
 		missingMetadata?: "run_ruff";
+		socketProbe?: boolean;
 		readPath?: unknown;
 		readTool?: "read" | "grep" | "find" | "ls";
 		assistantMessages?: {
@@ -146,6 +149,24 @@ function fixture(
 			join(sdkRoot, "dist/core/auth-storage.js"),
 			`${record} import { tmpdir } from "node:os"; note("auth-import");
 			note("import-environment:" + JSON.stringify({ agentDir: process.env.PI_CODING_AGENT_DIR ?? null, temporaryRoot: tmpdir(), offline: process.env.PI_OFFLINE ?? null, cwd: process.cwd(), home: process.env.HOME ?? null }));
+			${
+				options.socketProbe
+					? `
+			import { lstatSync, mkdtempSync, rmSync } from "node:fs";
+			import { createServer } from "node:net";
+			import { join } from "node:path";
+			const nested = mkdtempSync(join(tmpdir(), "pi-hyds-service-test-"));
+			const socketPath = join(nested, "s.sock");
+			try {
+				if (Buffer.byteLength(socketPath, "utf8") > 96) throw Error("socket path exceeds 96 UTF-8 bytes");
+				const server = createServer();
+				await new Promise((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });
+				note("socket-probe:" + JSON.stringify({ socketPath, socket: lstatSync(socketPath).isSocket(), mode: lstatSync(tmpdir()).mode & 0o7777, uid: lstatSync(tmpdir()).uid }));
+				await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+			} finally { rmSync(nested, { recursive: true, force: true }); }
+			`
+					: ""
+			}
 			export const AuthStorage = { inMemory() { note("auth-memory"); return { memory: true }; } };`,
 		),
 		models: file(
@@ -531,6 +552,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		const result = await f.run();
 		if (!result.sidecarPath) throw new Error("Missing fixture failure sidecar");
 		roots.push(result.sidecarPath);
+		roots.push(importEnvironment(f.log).agentDir);
 		expect(result.exitCode).toBe(1);
 		expect(result.report).toBeNull();
 		expect(result.terminationConfirmed).toBe(true);
@@ -568,6 +590,82 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		expect(observed.agentDir).not.toBe(f.request.agentDir);
 		expect(existsSync(observed.agentDir)).toBe(false);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"binds a nested Unix socket inside a private short root despite a long ambient TMPDIR",
+		async () => {
+			const f = supervisedFixture(false, { socketProbe: true });
+			const ambient = join(f.root, "long-parent-".repeat(8));
+			mkdirSync(ambient, { mode: 0o700 });
+			vi.stubEnv("TMPDIR", ambient);
+			expect(Buffer.byteLength(tmpdir(), "utf8")).toBeGreaterThan(96);
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			const observed = importEnvironment(f.log);
+			roots.push(observed.agentDir);
+			expect(result.stderr).not.toContain("socket path exceeds 96 UTF-8 bytes");
+			expect(result.report?.status).toBe("PASS");
+			expect(result.terminationConfirmed).toBe(true);
+			expect(observed.temporaryRoot).toBe(observed.agentDir);
+			expect(Buffer.byteLength(observed.agentDir, "utf8")).toBeLessThanOrEqual(
+				32,
+			);
+			const line = readFileSync(f.log, "utf8")
+				.split("\n")
+				.find((item) => item.startsWith("socket-probe:"));
+			expect(line).toBeDefined();
+			const probe = JSON.parse(line?.slice("socket-probe:".length) ?? "null");
+			expect(probe).toMatchObject({
+				socket: true,
+				mode: 0o700,
+				uid: process.getuid?.(),
+			});
+			expect(probe.socketPath.startsWith(`${observed.agentDir}/`)).toBe(true);
+			expect(Buffer.byteLength(probe.socketPath, "utf8")).toBeLessThanOrEqual(
+				96,
+			);
+			expect(existsSync(observed.agentDir)).toBe(false);
+			expect(tmpdir()).toBe(ambient);
+			expect(existsSync(ambient)).toBe(true);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"retains private diagnostics and the short worker root on failure with a long ambient TMPDIR",
+		async () => {
+			const f = supervisedFixture(false, {
+				failure: { stage: "create-session", message: "fixed SDK failure" },
+			});
+			const ambient = join(f.root, "long-parent-".repeat(8));
+			mkdirSync(ambient, { mode: 0o700 });
+			vi.stubEnv("TMPDIR", ambient);
+			const result = await f.run();
+			const observed = importEnvironment(f.log);
+			roots.push(observed.agentDir);
+			if (!result.sidecarPath)
+				throw new Error("Missing fixture failure sidecar");
+			roots.push(result.sidecarPath);
+			expect(result.report).toBeNull();
+			expect(result.terminationConfirmed).toBe(true);
+			expect(dirname(result.sidecarPath)).toBe(ambient);
+			expect(lstatSync(result.sidecarPath).mode & 0o7777).toBe(0o700);
+			const sidecar = join(result.sidecarPath, "sidecar.json");
+			expect(lstatSync(sidecar).mode & 0o7777).toBe(0o600);
+			expect(
+				diagnostic(JSON.parse(readFileSync(sidecar, "utf8")).stderr),
+			).toMatchObject({
+				stage: "create-session",
+				errors: expect.arrayContaining([
+					expect.objectContaining({ message: "fixed SDK failure" }),
+				]),
+			});
+			expect(lstatSync(observed.agentDir).mode & 0o7777).toBe(0o700);
+			expect(Buffer.byteLength(observed.agentDir, "utf8")).toBeLessThanOrEqual(
+				32,
+			);
+			expect(tmpdir()).toBe(ambient);
+		},
+	);
 
 	it("refuses absent Ruff registration before requesting credentials or spawning", async () => {
 		const f = supervisedFixture(false, { missingMetadata: "run_ruff" });
