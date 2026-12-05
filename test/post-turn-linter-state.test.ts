@@ -31,6 +31,10 @@ async function fixture(
 	cooldownMs = 0,
 ) {
 	const messages: Array<{ customType?: string; details?: unknown }> = [];
+	const commands = new Map<
+		string,
+		{ handler(args: string, ctx: unknown): Promise<void> }
+	>();
 	const runChecks = vi.fn(run);
 	const ctx = {
 		hasUI: false,
@@ -44,6 +48,10 @@ async function fixture(
 		{
 			sendMessage: (m: (typeof messages)[number]) => messages.push(m),
 			sendUserMessage: () => {},
+			registerCommand: (
+				name: string,
+				command: { handler(args: string, ctx: unknown): Promise<void> },
+			) => commands.set(name, command),
 		} as never,
 		{
 			existsSync: () => true,
@@ -64,6 +72,12 @@ async function fixture(
 			isQualityGatesSubAgentRuntime: () => false,
 		},
 	);
+	orchestrator.registerCommands({
+		registerCommand: (
+			name: string,
+			command: { handler(args: string, ctx: unknown): Promise<void> },
+		) => commands.set(name, command),
+	} as never);
 	await orchestrator.initialize(ctx as never);
 	const queue = async (files: string[]) =>
 		orchestrator.onToolExecutionEnd(
@@ -74,7 +88,16 @@ async function fixture(
 		await queue(files);
 		await orchestrator.onTurnEnd(ctx as never);
 	};
-	return { orchestrator, ctx, messages, runChecks, queue, turn };
+	return {
+		orchestrator,
+		ctx,
+		messages,
+		runChecks,
+		queue,
+		turn,
+		manual: (args: string) =>
+			commands.get("post-turn-linter-run")?.handler(args, ctx),
+	};
 }
 
 describe("post-turn linter state transitions", () => {
@@ -253,6 +276,46 @@ describe("post-turn linter state transitions", () => {
 		fail = false;
 		await f.turn([a]);
 		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it("restores only the active branch when navigating the session tree", async () => {
+		const f = await fixture(async (files) =>
+			files.includes(a) ? findings(files) : clean(files),
+		);
+		await f.turn([a]);
+		const previous = [...f.messages];
+		f.messages.splice(0);
+		await f.orchestrator.onSessionTree(f.ctx as never);
+		await f.turn([b]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		f.messages.splice(0, f.messages.length, ...previous);
+		await f.orchestrator.onSessionTree(f.ctx as never);
+		await f.turn([b]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+	});
+
+	it("drains remaining queued files after a manual run overlaps the cooldown", async () => {
+		vi.useFakeTimers();
+		let finish!: (result: CombinedValidationOutcome) => void;
+		const manualPath = "/repo/manual.ts";
+		const f = await fixture(
+			async (files) =>
+				files.includes(manualPath)
+					? new Promise<CombinedValidationOutcome>((resolve) => {
+							finish = resolve;
+						})
+					: clean(files),
+			15_000,
+		);
+		await f.turn([a]);
+		await f.turn([b]);
+		const manual = f.manual(`${manualPath} --no-fix`);
+		await vi.advanceTimersByTimeAsync(15_000);
+		finish(clean([manualPath]));
+		await manual;
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(f.runChecks).toHaveBeenCalledTimes(3);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(0);
 	});
 
 	it("cancels deferred lint on shutdown", async () => {

@@ -381,7 +381,7 @@ export function createLinterOrchestrator(
 			() => {
 				deferredLint = null;
 				if (state.shutDown || generation !== scheduledGeneration) return;
-				if (!ctx.isIdle()) {
+				if (state.runInProgress || !ctx.isIdle()) {
 					scheduleLint(ctx, 250);
 					return;
 				}
@@ -437,7 +437,9 @@ export function createLinterOrchestrator(
 		}
 
 		state.pendingFixReportId = reportId;
+		const fixGeneration = generation;
 		const tryStartFixTurn = () => {
+			if (state.shutDown || generation !== fixGeneration) return;
 			if (state.pendingFixReportId !== reportId) {
 				return;
 			}
@@ -746,10 +748,9 @@ export function createLinterOrchestrator(
 	}
 
 	async function onSessionTree(ctx: ExtensionContext): Promise<void> {
-		const persistedLspConfig = reconstructLspConfig(ctx);
-		if (persistedLspConfig) {
-			state.lspConfig = persistedLspConfig;
-		}
+		// Branch navigation changes the persisted validation authority too.
+		// Reset timers/epochs before restoring the newly active branch.
+		await initialize(ctx);
 	}
 
 	async function shutdown(ctx: ExtensionContext): Promise<void> {
@@ -890,6 +891,9 @@ export function createLinterOrchestrator(
 					return;
 				}
 
+				cancelDeferredLint();
+				const runGeneration = generation;
+				state.lastRunAt = Date.now();
 				state.runInProgress = true;
 				try {
 					safeNotify(
@@ -907,7 +911,14 @@ export function createLinterOrchestrator(
 					safeNotify(ctx, `post-turn-linter failed: ${errorMessage}`, "error");
 					safeSetStatus(ctx, "post-turn-linter: error");
 				} finally {
-					state.runInProgress = false;
+					if (generation === runGeneration) {
+						state.runInProgress = false;
+						if (state.modifiedFiles.size > 0)
+							scheduleLint(
+								ctx,
+								state.cooldownMs - (Date.now() - state.lastRunAt),
+							);
+					}
 				}
 			},
 		});
