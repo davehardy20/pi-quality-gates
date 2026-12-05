@@ -100,15 +100,21 @@ export function createLinterPipeline(
 		const results = await Promise.all(
 			Array.from(groups.entries()).map(async ([adapter, paths]) => {
 				const outcome = await adapter.run(paths, cwd);
-				return outcome;
+				return {
+					...outcome,
+					cleanFiles: outcome.kind === "clean" ? paths : [],
+				};
 			}),
 		);
 
 		let lspCheckedFiles: string[] = [];
+		let lspFailed = false;
 		if (lspAdapter) {
 			const lspResult = await lspAdapter.run(filteredFiles, cwd);
 			lspCheckedFiles = lspResult.checkedFiles ?? [];
-			results.push(lspResult);
+			lspFailed = lspResult.kind !== "clean";
+			lspResult.cleanFiles = lspResult.kind === "clean" ? lspCheckedFiles : [];
+			results.push({ ...lspResult, cleanFiles: lspResult.cleanFiles ?? [] });
 		}
 
 		const merged = mergeValidationOutcomes({
@@ -123,7 +129,14 @@ export function createLinterPipeline(
 		const skippedFiles = normalizeAndSortPaths(
 			filteredFiles.filter((filePath) => !checkedSet.has(filePath)),
 		);
-		const outcome = { ...merged, checkedFiles, skippedFiles };
+		// A failed validator must never contribute cacheable clean files. When
+		// LSP fails, conservatively recheck the whole batch next time.
+		const cleanFiles = lspFailed
+			? []
+			: normalizeAndSortPaths(
+					results.flatMap((result) => result.cleanFiles ?? []),
+				);
+		const outcome = { ...merged, checkedFiles, skippedFiles, cleanFiles };
 
 		if (outcome.kind !== "findings") {
 			return outcome;

@@ -247,6 +247,16 @@ async function runCliCommand(
     };
   }
 
+  if (result.exitCode !== 0 && !result.output.trim()) {
+    return {
+      kind: "tool-error",
+      name: linter.name,
+      output: `Error running ${linter.command}: exit ${result.exitCode} without diagnostics`,
+      fileCount: filePaths.length,
+      affectedFiles: [],
+    };
+  }
+
   const output = normalizeCliOutput(
     linter.command,
     result.output,
