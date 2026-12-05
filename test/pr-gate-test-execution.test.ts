@@ -206,6 +206,73 @@ describe("detectTypeScriptTestFramework", () => {
 });
 
 describe("detectNodeTestLoader", () => {
+	it("runs the preserved quoted runtime path with real Node", () => {
+		const cwd = changedFilesFixture(["a.test.mjs"]);
+		fs.writeFileSync(
+			path.join(cwd, "package.json"),
+			JSON.stringify({
+				scripts: { test: "node --test --import './runtime loader.mjs'" },
+			}),
+		);
+		fs.writeFileSync(
+			path.join(cwd, "runtime loader.mjs"),
+			"process.env.QG_LITERAL_LOADER = 'loaded';",
+		);
+		fs.writeFileSync(
+			path.join(cwd, "a.test.mjs"),
+			"import test from 'node:test'; import assert from 'node:assert/strict'; test('runtime', () => assert.equal(process.env.QG_LITERAL_LOADER, 'loaded'));",
+		);
+		const call = recommendTestCommands(["a.test.mjs"], cwd).runnerCommands.find(
+			(call) => call.tool === "run_node_test",
+		);
+		if (!call?.import) throw new Error("Missing runtime");
+		const result = spawnSync(
+			process.execPath,
+			["--test", "--import", call.import, ...call.args],
+			{ cwd, encoding: "utf8", timeout: 10_000 },
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toContain("pass 1");
+	});
+	it.each([
+		["node --test --import 'tsx'", "tsx"],
+		['node --test --import="./runtime loader.mjs"', "./runtime loader.mjs"],
+		["node --test --import ./runtime\\ loader.mjs", "./runtime loader.mjs"],
+	])("preserves the literal import token from %s", (script, loader) => {
+		const cwd = changedFilesFixture(["a.test.js", "b.test.ts"]);
+		fs.writeFileSync(
+			path.join(cwd, "package.json"),
+			JSON.stringify({ scripts: { test: script } }),
+		);
+		expect(detectNodeTestLoader(cwd)).toBe(loader);
+		const calls = recommendTestCommands(
+			["a.test.js", "b.test.ts"],
+			cwd,
+		).runnerCommands.filter((call) => call.tool === "run_node_test");
+		expect(calls.map((call) => call.import)).toEqual([loader, loader]);
+	});
+
+	it.each([
+		"node --test --import tsx --import other",
+		"node --test --import",
+		"node --test --import ''",
+		"node --test --import $RUNTIME",
+		"node --test --import $(touch marker)",
+		"node --test --import `touch marker`",
+		"node --test --import tsx && node other.js",
+		"node --test --import 'unterminated",
+		"node --test --loader ts-node/esm",
+		"node --test --import ~/runtime.mjs",
+		"node --test --import tsx # --import other",
+	])("fails closed on unsupported required runtime grammar: %s", (script) => {
+		const cwd = changedFilesFixture(["a.test.ts"]);
+		fs.writeFileSync(
+			path.join(cwd, "package.json"),
+			JSON.stringify({ scripts: { test: script } }),
+		);
+		expect(() => detectNodeTestLoader(cwd)).toThrow(/runtime|import|script/i);
+		expect(fs.existsSync(path.join(cwd, "marker"))).toBe(false);
+	});
 	it("detects the loader from a --import spec in the test script", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-qg-loader-script-"));
 		fs.writeFileSync(
@@ -262,6 +329,31 @@ describe("detectNodeTestLoader", () => {
 	it("returns undefined when no package.json is present", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-qg-loader-nopkg-"));
 		expect(detectNodeTestLoader(cwd)).toBeUndefined();
+	});
+});
+
+describe("Python test entry selection", () => {
+	it("selects Python entry basenames and retains broad discovery for helpers", () => {
+		const files = [
+			"tests/test_worker.py",
+			"worker_test.py",
+			"src/tests/helpers/util.py",
+			"tests/conftest.py",
+		];
+		const cwd = changedFilesFixture(files);
+		fs.rmSync(path.join(cwd, "package.json"));
+		fs.writeFileSync(path.join(cwd, "pyproject.toml"), "");
+		const plan = recommendTestCommands(files, cwd);
+		expect(
+			plan.runnerCommands
+				.filter((call) => call.scope === "targeted")
+				.map((call) => call.args),
+		).toEqual([[files[0]], [files[1]]]);
+		expect(
+			plan.runnerCommands
+				.filter((call) => call.scope === "broad")
+				.map((call) => call.args),
+		).toEqual([[]]);
 	});
 });
 

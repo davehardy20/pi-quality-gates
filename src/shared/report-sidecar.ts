@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
+import { isWithinDirectory } from "./path-utils.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -300,7 +301,7 @@ export function stripAnsi(input: string): string {
 
 export function displayPath(filePath: string, cwd: string): string {
 	const rel = relative(cwd, resolve(filePath));
-	if (rel && !rel.startsWith("..") && rel !== "") return rel;
+	if (isWithinDirectory(filePath, cwd)) return rel;
 	return filePath;
 }
 

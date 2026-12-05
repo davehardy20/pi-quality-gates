@@ -15,6 +15,20 @@ import { fileURLToPath } from "node:url";
 
 const MULTIPLE_SLASHES = /\/+/g;
 
+/** Lexical containment for a descendant; callers resolve real paths when needed. */
+export function isWithinDirectory(
+	filePath: string,
+	directory: string,
+): boolean {
+	const rel = path.relative(path.resolve(directory), path.resolve(filePath));
+	return (
+		rel.length > 0 &&
+		rel !== ".." &&
+		!rel.startsWith(`..${path.sep}`) &&
+		!path.isAbsolute(rel)
+	);
+}
+
 /**
  * Strip matching outer quotes from a string.
  * Handles "..." and '...' wrappers.

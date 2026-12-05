@@ -44,8 +44,8 @@ export interface PushGateInput {
   reviewReport?: ReviewReport;
   /**
    * Opt-in below-threshold auto-PASS (C6). When true, a just-arrived report
-   * carrying only NIT-level findings (no CRITICAL/WARNING) and no
-   * test-execution FAIL auto-stamps a PASS token and allows. Default false
+   * carrying only NIT-level findings (no CRITICAL/WARNING) and an explicit
+   * test-execution PASS auto-stamps a PASS token and allows. Default false
    * (undefined) — the gate fails closed on ISSUES. Does NOT relax CRITICAL
    * security escalation or the test-execution FAIL gate.
    */

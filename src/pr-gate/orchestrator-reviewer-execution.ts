@@ -242,6 +242,11 @@ function renderParentInstruction(input: {
 		"- Use the required safe validation runners in the Test Execution Plan, including run_ruff for Python lint. When a needed runner is unavailable, do NOT run package scripts from the reviewed checkout on the host; record that validation as NOT_RUN under Test execution. Overall Test execution cannot be PASS unless every required call completed with PASS.",
 		"- Read only the filtered changed files and run the relevant validation. Never use host mutation or publishing commands.",
 		"- Fail closed if HEAD/base still cannot be verified after the Git fallback. Missing or incomplete required validation also blocks PASS.",
+		"",
+		"Execution Policy Trace:",
+		"- For execution-policy changes, trace declaration -> compiler/normalization -> dispatch/preflight -> spawn/runtime. Verify effective runtime behavior, including every retry, fallback, and alternative representation; configuration or prompt text alone is not enforcement evidence.",
+		"- Find the enforcement sink for sandbox, provider, host fallback, and validation requirements. Contradictory hard requirements must fail closed; distinguish redundant defaults from actual incompatibilities.",
+		"- Require regression coverage at the enforcement sink or its closest injectable boundary, proving both rejection and legitimate execution. If the runtime boundary cannot be verified, report the limitation rather than claiming policy enforcement.",
 	].join("\n");
 }
 
