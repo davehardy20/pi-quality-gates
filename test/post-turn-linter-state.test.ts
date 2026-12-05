@@ -31,6 +31,7 @@ async function fixture(
 	cooldownMs = 0,
 ) {
 	const messages: Array<{ customType?: string; details?: unknown }> = [];
+	const fixes: string[] = [];
 	const commands = new Map<
 		string,
 		{ handler(args: string, ctx: unknown): Promise<void> }
@@ -47,7 +48,7 @@ async function fixture(
 	const orchestrator = createLinterOrchestrator(
 		{
 			sendMessage: (m: (typeof messages)[number]) => messages.push(m),
-			sendUserMessage: () => {},
+			sendUserMessage: (message: string) => fixes.push(message),
 			registerCommand: (
 				name: string,
 				command: { handler(args: string, ctx: unknown): Promise<void> },
@@ -95,6 +96,7 @@ async function fixture(
 		runChecks,
 		queue,
 		turn,
+		fixes,
 		manual: (args: string) =>
 			commands.get("post-turn-linter-run")?.handler(args, ctx),
 	};
@@ -240,6 +242,24 @@ describe("post-turn linter state transitions", () => {
 		const f = await fixture(pipeline.runChecks);
 		await f.turn([a, yaml]);
 		await f.turn(["/repo/notes.txt"]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+	});
+
+	it("keeps actionable findings and auto-fix when the same file also has a tool failure", async () => {
+		vi.useFakeTimers();
+		const f = await fixture(async (files) => ({
+			...findings(files),
+			hasToolErrors: true,
+			toolErrorFiles: files,
+			reportMode: "auto-follow-up",
+		}));
+		await f.turn([a]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			f.messages.some((message) => message.customType === "post-turn-linter"),
+		).toBe(true);
+		expect(f.orchestrator.getStateSnapshot().latestReportId).toBe(1);
+		expect(f.fixes).toHaveLength(1);
 		expect(isLinterClean(f.ctx as never)).toBe(false);
 	});
 

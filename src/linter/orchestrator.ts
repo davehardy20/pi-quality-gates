@@ -361,7 +361,7 @@ export function createLinterOrchestrator(
 	const cwd = () => process.cwd();
 	const unresolved = new Map<
 		string,
-		{ kind: "findings" | "tool-error"; report: string }
+		{ kind: "findings" | "tool-error"; report: string; toolError?: boolean }
 	>();
 	let generation = 0;
 	let deferredLint: unknown = null;
@@ -510,10 +510,18 @@ export function createLinterOrchestrator(
 			for (const file of failedCoverage.length ? failedCoverage : filesToLint) {
 				if (cleanSet.has(file)) continue;
 				unresolved.set(file, {
-					kind: result.toolErrorFiles?.includes(file)
-						? "tool-error"
-						: result.kind,
+					kind:
+						result.kind === "findings" &&
+						(!result.affectedFiles.length ||
+							result.affectedFiles.includes(file))
+							? "findings"
+							: result.toolErrorFiles?.includes(file)
+								? "tool-error"
+								: result.kind,
 					report: result.report,
+					toolError:
+						result.kind === "tool-error" ||
+						result.toolErrorFiles?.includes(file),
 				});
 				state.recentlyClean.delete(file);
 			}
@@ -532,6 +540,12 @@ export function createLinterOrchestrator(
 				report,
 				affectedFiles,
 				signature: JSON.stringify(entries),
+				hasToolErrors: entries.some(
+					([, value]) => value.toolError || value.kind === "tool-error",
+				),
+				toolErrorFiles: entries
+					.filter(([, value]) => value.toolError || value.kind === "tool-error")
+					.map(([file]) => file),
 			};
 		}
 
@@ -562,6 +576,7 @@ export function createLinterOrchestrator(
 					unresolvedFiles: [...unresolved].map(([file, value]) => ({
 						file,
 						kind: value.kind,
+						toolError: value.toolError,
 					})),
 				},
 			});
@@ -657,6 +672,7 @@ export function createLinterOrchestrator(
 				unresolvedFiles: [...unresolved].map(([file, value]) => ({
 					file,
 					kind: value.kind,
+					toolError: value.toolError,
 				})),
 				summary: summary.details,
 			},
@@ -712,6 +728,7 @@ export function createLinterOrchestrator(
 						unresolvedFiles?: Array<{
 							file: string;
 							kind: "findings" | "tool-error";
+							toolError?: boolean;
 						}>;
 				  }
 				| undefined;
@@ -728,6 +745,10 @@ export function createLinterOrchestrator(
 			for (const item of saved)
 				unresolved.set(item.file, {
 					kind: item.kind,
+					toolError:
+						"toolError" in item
+							? item.toolError === true
+							: item.kind === "tool-error",
 					report:
 						persistedLatestReport?.message ??
 						"Prior validation is unresolved; rerun the affected files.",
