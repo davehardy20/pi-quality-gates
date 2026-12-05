@@ -115,6 +115,25 @@ export async function createImmutableReviewCheckout(
 			});
 		attempted = true;
 		await git(sourceRoot, ["worktree", "add", "--detach", cwd, headSha]);
+		const tracked = (await git(cwd, ["ls-files", "-z"])).stdout
+			.split("\0")
+			.filter(Boolean);
+		const assertTrackedLinksContained = async () => {
+			for (const file of tracked) {
+				guard();
+				const path = join(cwd, file);
+				if (!(await lstat(path)).isSymbolicLink()) continue;
+				let target: string;
+				try {
+					target = await realpath(path);
+				} catch {
+					throw new Error("Tracked symlink has no captured target.");
+				}
+				if (!contains(cwd, target))
+					throw new Error("Tracked symlink escapes the captured checkout.");
+			}
+		};
+		await assertTrackedLinksContained();
 		let entries = 0;
 		let bytes = 0;
 		const copyDependencies = async (
@@ -167,7 +186,6 @@ export async function createImmutableReviewCheckout(
 					"Review dependencies contain an unsupported file kind.",
 				);
 		};
-		const tracked = (await git(cwd, ["ls-files", "-z"])).stdout.split("\0");
 		const owners = new Set([
 			".",
 			...tracked
@@ -200,6 +218,7 @@ export async function createImmutableReviewCheckout(
 			cwd: await realpath(cwd),
 			async assertUnchanged() {
 				guard();
+				await assertTrackedLinksContained();
 				const current = (await git(cwd, ["rev-parse", "HEAD"])).stdout.trim();
 				if (current !== headSha)
 					throw new Error("Captured review HEAD changed.");

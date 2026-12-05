@@ -80,6 +80,57 @@ const pass: ReviewerResult = {
 };
 
 describe("captured review checkout", () => {
+	it.each(["absolute", "relative", "chained"])(
+		"rejects %s tracked links into the live checkout",
+		async (kind) => {
+			const f = fixture();
+			const target =
+				kind === "relative"
+					? `${"../".repeat(20)}${f.cwd.slice(1)}/source.ts`
+					: join(f.cwd, "source.ts");
+			symlinkSync(target, join(f.cwd, "alias.ts"));
+			if (kind === "chained") symlinkSync("alias.ts", join(f.cwd, "chain.ts"));
+			f.git("add", ".");
+			f.git("commit", "-qm", "source links");
+			const inner = vi.fn(async () => pass);
+			const result = await createImmutableReviewerExecution({
+				runAttempt: inner,
+			}).runAttempt(
+				{
+					cwd: f.cwd,
+					headSha: f.sha,
+					config: PR_REVIEW_CONFIG,
+					task: "fixture",
+				} as ReviewerAttemptInput,
+				{} as never,
+			);
+			expect(result.report).toBeNull();
+			expect(result.rawOutput).toContain("Tracked symlink");
+			expect(inner).not.toHaveBeenCalled();
+			expect(
+				f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
+			).toHaveLength(1);
+		},
+	);
+
+	it("permits tracked links whose real targets stay in the captured checkout", async () => {
+		const f = fixture();
+		symlinkSync("source.ts", join(f.cwd, "alias.ts"));
+		f.git("add", ".");
+		f.git("commit", "-qm", "internal link");
+		const checkout = await createImmutableReviewCheckout(
+			f.cwd,
+			f.sha,
+			createReviewDeadline(60_000),
+		);
+		checkouts.push(checkout);
+		writeFileSync(join(f.cwd, "source.ts"), "live edit");
+		expect(readFileSync(join(checkout.cwd, "alias.ts"), "utf8")).toBe(
+			"captured source\n",
+		);
+		await checkout.assertUnchanged();
+	});
+
 	it("isolates source, installed dependencies, and ignored live build artifacts", async () => {
 		const f = fixture();
 		mkdirSync(join(f.cwd, "node_modules/pkg"), { recursive: true });
@@ -152,7 +203,7 @@ describe("captured review checkout", () => {
 		f.git("commit", "-qm", "tracked link");
 		await expect(
 			createImmutableReviewCheckout(f.cwd, f.sha, createReviewDeadline(60_000)),
-		).rejects.toThrow("Captured node_modules");
+		).rejects.toThrow("Tracked symlink");
 		expect(readFileSync(join(outside, "sentinel"), "utf8")).toBe("untouched");
 		expect(
 			f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
