@@ -1,13 +1,27 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { __test__ as cliAdapterTest } from "../src/linter/adapters/cli.js";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  __test__ as cliAdapterTest,
+  createCliAdapter,
+} from "../src/linter/adapters/cli.js";
 import {
   DEFAULT_CONFIG,
   getLinterForFile,
 } from "../src/linter/config-loader.js";
 import type { CliLinterDefinition } from "../src/linter/types.js";
+
+const tempRoots: string[] = [];
+afterEach(() => {
+  for (const root of tempRoots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+function temporaryRoot(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(root);
+  return root;
+}
 
 const biomeLinter: CliLinterDefinition = {
   type: "cli",
@@ -33,9 +47,7 @@ function makeTempRoots(label: string): {
   repoDir: string;
   scratchDir: string;
 } {
-  const tempDir = mkdtempSync(
-    join(tmpdir(), `pi-quality-gates-biome-${label}-`),
-  );
+  const tempDir = temporaryRoot(`pi-quality-gates-biome-${label}-`);
   const repoDir = join(tempDir, "repo");
   const scratchDir = join(tempDir, "scratch");
   mkdirSync(join(repoDir, "src"), { recursive: true });
@@ -49,8 +61,22 @@ function noMarkerRoot(): string | null {
 }
 
 describe("linter cli adapter", () => {
+  it("reports a silent nonzero exit as a tool error", async () => {
+    const adapter = createCliAdapter({
+      linter: {
+        type: "cli",
+        name: "silent",
+        command: process.execPath,
+        args: ["-e", "process.exit(1)", "--"],
+      },
+    });
+    const result = await adapter.run([import.meta.filename], process.cwd());
+    expect(result.kind).toBe("tool-error");
+    expect(result.report).toContain("exit 1");
+  });
+
   it("runs per-file Biome checks from the file project root", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "pi-quality-gates-biome-root-"));
+    const tempDir = temporaryRoot("pi-quality-gates-biome-root-");
     const externalRepo = join(tempDir, "external-repo");
     const srcDir = join(externalRepo, "src");
     mkdirSync(srcDir, { recursive: true });

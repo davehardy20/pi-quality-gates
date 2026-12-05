@@ -44,6 +44,9 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
         report: `--- ${result.name} (${result.fileCount} file${result.fileCount === 1 ? "" : "s"}) ---\n${result.output}`,
         affectedFiles: result.kind === "findings" ? result.affectedFiles : [],
         signature: result.output,
+        ...(result.kind === "tool-error"
+          ? { hasToolErrors: true, toolErrorFiles: filePaths }
+          : {}),
       };
     },
   };
@@ -242,6 +245,16 @@ async function runCliCommand(
       kind: "tool-error",
       name: linter.name,
       output: result.output,
+      fileCount: filePaths.length,
+      affectedFiles: [],
+    };
+  }
+
+  if (result.exitCode !== 0 && !result.output.trim()) {
+    return {
+      kind: "tool-error",
+      name: linter.name,
+      output: `Error running ${linter.command}: exit ${result.exitCode} without diagnostics`,
       fileCount: filePaths.length,
       affectedFiles: [],
     };

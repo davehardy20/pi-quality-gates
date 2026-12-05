@@ -10,6 +10,30 @@ export interface IssueLocation {
 	lineNumber: number;
 }
 
+/** Keep a file's diagnostic blocks (including continuations and excerpts). */
+export function retainFileReport(
+	report: string,
+	filePath: string,
+	directory: string,
+): string {
+	const lines: string[] = [];
+	let keep = true;
+	let inFence = false;
+	for (const line of report.split(/\r?\n/)) {
+		if (!inFence && /^---\s+.+\s+---$/.test(line)) {
+			keep = true;
+		} else if (!inFence) {
+			// Diagnostic locations and the code-excerpt range headers both
+			// start a block whose following lines belong to the same file.
+			const location = line.match(/^(.+?):\d+(?::\d+|[-]\d+)?(?:\s|:|$)/);
+			if (location) keep = resolve(directory, location[1]) === filePath;
+		}
+		if (/^```/.test(line)) inFence = !inFence;
+		if (keep) lines.push(line);
+	}
+	return lines.join("\n").trim();
+}
+
 export function extractIssueLocations(
 	report: string,
 	directory: string,

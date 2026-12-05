@@ -7,6 +7,11 @@ export interface ValidationOutcome {
 	signature: string;
 	/** Files the adapter actually submitted to its validation engine. */
 	checkedFiles?: string[];
+	/** Files with affirmative successful validation, safe to cache as clean. */
+	cleanFiles?: string[];
+	/** Failed tool coverage must survive composition with findings. */
+	hasToolErrors?: boolean;
+	toolErrorFiles?: string[];
 }
 
 export type ReportMode = "report-only" | "auto-follow-up";
