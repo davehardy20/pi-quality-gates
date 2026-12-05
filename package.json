@@ -36,12 +36,13 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"typecheck": "tsc --noEmit",
-		"mutation": "stryker run"
+		"mutation": "stryker run",
+		"audit": "npm audit --audit-level=high"
 	},
 	"dependencies": {
 		"ignore": "^6.0.0",
-		"markdownlint": "^0.38.0",
-		"minimatch": "^10.0.0",
+		"markdownlint": "^0.42.2",
+		"minimatch": "^11.0.10",
 		"vscode-jsonrpc": "^8.2.1",
 		"yaml": "^2.7.1"
 	},
@@ -67,8 +68,8 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.6",
-		"@earendil-works/pi-ai": "^0.74.0",
-		"@earendil-works/pi-coding-agent": "^0.74.0",
+		"@earendil-works/pi-ai": "1.7.0",
+		"@earendil-works/pi-coding-agent": "1.7.0",
 		"@stryker-mutator/core": "^9.6.1",
 		"@stryker-mutator/vitest-runner": "^9.6.1",
 		"@types/node": "^24.7.2",
@@ -81,5 +82,26 @@
 		"extensions": [
 			"./src/index.ts"
 		]
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"overrides": {
+		"@earendil-works/pi-coding-agent": {
+			"cross-spawn": "^7.1.1",
+			"minimatch": "$minimatch"
+		},
+		"@earendil-works/pi-mcp": {
+			"cross-spawn": "^7.1.1"
+		},
+		"@stryker-mutator/core": {
+			"minimatch": "$minimatch"
+		},
+		"micromark-extension-math": {
+			"katex": "^0.18.2"
+		},
+		"typed-rest-client": {
+			"qs": "^6.16.1"
+		}
 	}
 }

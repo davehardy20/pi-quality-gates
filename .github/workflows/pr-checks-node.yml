@@ -115,8 +115,7 @@ jobs:
 
       - name: Dependency audit if lockfile present
         if: steps.detect.outputs.has_audit == 'true'
-        continue-on-error: true
-        run: npm audit --audit-level=high
+        run: npm run audit
 
       - name: Dependency audit not applicable
         if: steps.detect.outputs.has_audit != 'true'
