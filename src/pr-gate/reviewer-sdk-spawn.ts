@@ -212,10 +212,13 @@ export function createSdkReviewerLauncher(
 				if (new Set(sources).size !== 1) fail();
 				const tool = snapshot(sources[0]);
 				const toolRoot = dirname(dirname(dirname(tool.path)));
+				const sourceCwd = realpathSync(attempt.sourceCwd ?? cwd);
 				if (
 					metadata(toolRoot).name !== "@davehardy20/pi-safe-tools" ||
 					contains(cwd, toolRoot) ||
-					contains(cwd, sdkRoot)
+					contains(cwd, sdkRoot) ||
+					contains(sourceCwd, toolRoot) ||
+					contains(sourceCwd, sdkRoot)
 				)
 					fail();
 				const contextGuard = snapshot(

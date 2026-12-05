@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, normalize, posix, relative } from "node:path";
+import { isAbsolute, join, normalize, posix, relative, sep } from "node:path";
 import { types } from "node:util";
 
 /** Fixed read-only reviewer tools, shared with the normal PR configuration. */
@@ -44,6 +44,43 @@ export const CLOSED_REVIEWER_SAFE_TOOLS = Object.freeze([
 	"run_node_test",
 	"run_ruff",
 ]);
+
+/** Validation and Git evidence belong to this checkout, even when inspection
+ * tools are allowed to read external dependency and SDK source. */
+export function createValidationRootGuard<
+	T extends Readonly<ClosedReviewerTool>,
+>(tools: readonly T[], root: string): readonly T[] {
+	const canonicalRoot = realpathSync(root);
+	return tools.map((tool) => {
+		if (!tool.name.startsWith("run_") && tool.name !== "git_inspect_safe")
+			return tool;
+		return {
+			...tool,
+			async execute(...args: never[]) {
+				const params = object(args[1]);
+				const requested = params?.cwd ?? canonicalRoot;
+				if (!params || typeof requested !== "string" || requested.length > 4096)
+					throw new Error("Review validation cwd is invalid.");
+				const cwd = realpathSync(
+					isAbsolute(requested) ? requested : join(canonicalRoot, requested),
+				);
+				const path = relative(canonicalRoot, cwd);
+				if (
+					path === ".." ||
+					path.startsWith(`..${sep}`) ||
+					isAbsolute(path) ||
+					!statSync(cwd).isDirectory()
+				)
+					throw new Error(
+						"Review validation must stay in its captured checkout.",
+					);
+				const forwarded = [...args];
+				forwarded[1] = { ...params, cwd } as never;
+				return Reflect.apply(tool.execute, tool, forwarded);
+			},
+		} as T;
+	});
+}
 
 /** SDK ports only. This module does not import Pi, discover resources, obtain
  * credentials, issue acceptance or establish runtime/source provenance. The

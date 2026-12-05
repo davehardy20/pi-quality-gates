@@ -104,6 +104,8 @@ export interface ReviewerProcessLaunch {
 // ── Constants ────────────────────────────────────────────────────────────────
 
 export interface ReviewerAttemptInput {
+  /** Original repository authority when execution uses an owned captured checkout. */
+  sourceCwd?: string;
   task: string;
   files: string[];
   cwd: string;

@@ -24,6 +24,7 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { decidePushGate } from "./gate-decision.js";
+import { createImmutableReviewerExecution } from "./immutable-review-checkout.js";
 import {
 	createOrchestratorReviewerExecution,
 	type OrchestratorReviewDeadlineAdapter,
@@ -242,12 +243,14 @@ export default function prGateExtension(
 	}
 	const reviewerExecution: ReviewerExecution = orchestratorReviewer
 		? orchestratorReviewer.reviewerExecution
-		: (deps.createReviewerExecution ?? createReviewerExecution)({
-				getPromptsDir,
-				bindHostSpawner: (
-					deps.createSdkReviewerLauncher ?? createSdkReviewerLauncher
-				)(() => pi.getAllTools()),
-			});
+		: createImmutableReviewerExecution(
+				(deps.createReviewerExecution ?? createReviewerExecution)({
+					getPromptsDir,
+					bindHostSpawner: (
+						deps.createSdkReviewerLauncher ?? createSdkReviewerLauncher
+					)(() => pi.getAllTools()),
+				}),
+			);
 
 	// The orchestrator bridge is async: it routes review through a follow-up
 	// `orchestrate` call and resolves a correlated tool_result. Dispatch alone
