@@ -19,6 +19,10 @@ import {
 	type ReviewDeadline,
 } from "../shared/review-deadline.js";
 import {
+	isEligibleReviewerModel,
+	reviewerModelIdentifier,
+} from "../shared/reviewer-model-policy.js";
+import {
 	createBoundedLineProcessor,
 	type ReviewerAttemptInput,
 	type SdkObservedStartupIdentity,
@@ -247,6 +251,14 @@ export function createSdkReviewerLauncher(
 					fail();
 				const selected = registry.find(provider, selector.slice(slash + 1));
 				if (!record(selected) || typeof selected.baseUrl !== "string") fail();
+				if (
+					config.reviewerModelPolicy &&
+					!isEligibleReviewerModel(
+						reviewerModelIdentifier(selected),
+						config.reviewerModelPolicy,
+					)
+				)
+					fail();
 				const recipient = new URL(selected.baseUrl);
 				if (
 					recipient.protocol !== "https:" ||

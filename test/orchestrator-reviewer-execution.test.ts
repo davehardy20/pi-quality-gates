@@ -15,6 +15,7 @@ import {
 } from "../src/pr-gate/test-execution.js";
 import { createReviewDeadline } from "../src/shared/review-deadline.js";
 import { parseReviewValidationPolicy } from "../src/shared/review-validation-policy.js";
+import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
 // Existing transport tests use an explicit trusted adapter fixture. Production
 // has no adapter by default and must never dispatch an uncontrolled reviewer.
@@ -67,6 +68,72 @@ function passReport(): string {
 }
 
 describe("createOrchestratorReviewerExecution", () => {
+	it("refuses policy-bound review without trusted model selection support", async () => {
+		const sendUserMessage = vi.fn();
+		const bridge = createOrchestratorReviewerExecution({
+			getActiveTools: () => ["orchestrate"],
+			sendUserMessage,
+		});
+		const input = makeAttemptInput();
+		Object.assign(
+			input.config,
+			selectIndependentReviewerModels(
+				["p/reviewer"],
+				[{ provider: "p", id: "author" }],
+			),
+		);
+		const result = await bridge.reviewerExecution.runAttempt(input);
+		expect(result.report).toBeNull();
+		expect(result.stderr).toContain(
+			"independent model selection adapter unavailable",
+		);
+		expect(sendUserMessage).not.toHaveBeenCalled();
+	});
+
+	it.each(["approved", "author", "unverified"])(
+		"requires an actual eligible runtime model: %s",
+		async (mode) => {
+			let beforeAttempt!: (model?: string) => number;
+			const bridge = createOrchestratorReviewerExecution(
+				{ getActiveTools: () => ["orchestrate"], sendUserMessage: vi.fn() },
+				{
+					deadlineAdapter: {
+						protocol: "review-deadline-v1",
+						modelSelectionProtocol: "reviewer-model-selection-v1",
+						register(request) {
+							beforeAttempt = request.beforeAttempt;
+							return { cancel: () => {}, dispose: () => {} };
+						},
+					},
+				},
+			);
+			const input = makeAttemptInput();
+			Object.assign(
+				input.config,
+				selectIndependentReviewerModels(
+					["p/reviewer"],
+					[{ provider: "p", id: "author" }],
+				),
+			);
+			const pending = bridge.reviewerExecution.runAttempt(input);
+			if (mode === "approved")
+				expect(beforeAttempt("p/reviewer")).toBeGreaterThan(0);
+			if (mode === "author")
+				expect(() => beforeAttempt("P/AUTHOR")).toThrow(
+					/model selection refused/,
+				);
+			const requestId = bridge.getStatus().pending[0].requestId;
+			bridge.handleToolResult({
+				toolName: "orchestrate",
+				input: { agentType: "verifier", profile: "pr-review", task: requestId },
+				content: [{ type: "text", text: passReport() }],
+			});
+			const result = await pending;
+			expect(result.report?.status ?? null).toBe(
+				mode === "approved" ? "PASS" : null,
+			);
+		},
+	);
 	it("refuses before dispatch without a trusted execution deadline adapter", async () => {
 		const sendUserMessage = vi.fn();
 		const bridge = createBridge({

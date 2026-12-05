@@ -198,7 +198,7 @@ export interface PrReviewDispatchDeps {
 	/** Model-only resolver; scope/limits still come from the review config. */
 	resolveReviewModels?: (
 		ctx: ExtensionContext,
-	) => Pick<ReviewConfig, "model" | "fallbackModels">;
+	) => Pick<ReviewConfig, "model" | "fallbackModels" | "reviewerModelPolicy">;
 	loadReviewValidationPolicy?: typeof loadReviewValidationPolicy;
 	/** Internal monotonic fake-clock seam. */
 	now?: () => number;
@@ -528,6 +528,11 @@ export function resolveRuntimeReviewConfig(
 	return resolveConfig({
 		sessionModel: ctx.model,
 		sessionFallbackModels: resolveSessionFallbackModels(ctx),
+		authorModels: (ctx.sessionManager?.getBranch?.() ?? []).flatMap((entry) => {
+			if (entry.type !== "message" || entry.message.role !== "assistant")
+				return [];
+			return [{ provider: entry.message.provider, id: entry.message.model }];
+		}),
 	});
 }
 
@@ -707,7 +712,7 @@ export function createPrReviewDispatch(
 			log,
 			extraInstructionsState,
 		);
-		const { model, fallbackModels } =
+		const { model, fallbackModels, reviewerModelPolicy } =
 			deps.reviewConfig || deps.resolveReviewConfig
 				? config
 				: (deps.resolveReviewModels ?? resolveRuntimeReviewConfig)(ctx);
@@ -715,9 +720,14 @@ export function createPrReviewDispatch(
 			...config,
 			model,
 			fallbackModels,
+			reviewerModelPolicy,
 			timeoutMs,
 			...(extraInstructions ? { extraInstructions } : {}),
 		};
+		if (reviewerModelPolicy)
+			log(
+				`Reviewer selection: ${model}; author identity ${reviewerModelPolicy.authorIdentity}; ${reviewerModelPolicy.authors.length} author model(s), ${reviewerModelPolicy.excludedCount} candidate(s) excluded.`,
+			);
 		if (deadline.remainingMs() <= 0) return reviewDeadlineExceeded(deadline);
 
 		const result = await deps.reviewerExecution.runAttempt(

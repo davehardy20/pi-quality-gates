@@ -2,27 +2,28 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ReviewConfig } from "../shared/review-config.js";
+import {
+	type ReviewerModelIdentity,
+	reviewerModelIdentifier,
+	selectIndependentReviewerModels,
+} from "../shared/reviewer-model-policy.js";
 import { CLOSED_REVIEWER_TOOLS } from "./reviewer-closed-session.js";
+
+export type { ReviewerModelIdentity } from "../shared/reviewer-model-policy.js";
 
 /**
  * PR reviewer configuration.
  *
  * Shared PR review limits and legacy tool policy. The reviewer model is
- * resolved from the canonical `worker` profile at review time, rather than
- * copied into source.
+ * selected from the ordered reviewer profile at review time, excluding
+ * trusted session authors before any attempt or fallback.
  */
-const REVIEWER_MODEL_PROFILE = "worker";
 const MODEL_FALLBACKS_PATH = join(
 	homedir(),
 	".pi",
 	"agent",
 	"model-fallbacks.json",
 );
-
-export interface ReviewerModelIdentity {
-	provider?: unknown;
-	id?: unknown;
-}
 
 export interface ResolveReviewerModelConfigOptions {
 	configPath?: string;
@@ -31,6 +32,8 @@ export interface ResolveReviewerModelConfigOptions {
 	sessionModel?: ReviewerModelIdentity;
 	/** Session-scoped retry candidates, in preference order. */
 	sessionFallbackModels?: readonly ReviewerModelIdentity[];
+	/** Trusted assistant-message identities from this session branch. */
+	authorModels?: readonly ReviewerModelIdentity[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,66 +45,46 @@ function normalizedModel(value: unknown): string | null {
 	return value.trim() || null;
 }
 
-function modelIdentifier(
-	model: ReviewerModelIdentity | undefined,
-): string | null {
-	const provider = normalizedModel(model?.provider);
-	const id = normalizedModel(model?.id);
-	return provider && id ? `${provider}/${id}` : null;
-}
-
-function resolveSessionModelConfig(
-	options: ResolveReviewerModelConfigOptions,
-): Pick<ReviewConfig, "model" | "fallbackModels"> {
-	const models = [
-		options.sessionModel,
-		...(options.sessionFallbackModels ?? []),
-	]
-		.map(modelIdentifier)
-		.filter((model): model is string => model !== null);
-	const [model = null, ...fallbackModels] = [...new Set(models)];
-	return { model, fallbackModels };
-}
-
-/**
- * Resolve the PR reviewer model from ~/.pi/agent/model-fallbacks.json.
- * Missing or malformed config uses the active parent-session model and its
- * session-scoped retry candidates. Without either, Pi's own default selection
- * remains the fail-closed review attempt.
- */
+/** Prefer profiles.reviewer; retain worker-profile compatibility. Unknown
+ * authors require explicit candidates and are recorded as unknown, never as
+ * proven independent. Missing configuration can use distinct scoped models. */
 export function resolveReviewerModelConfig(
 	options: ResolveReviewerModelConfigOptions = {},
-): Pick<ReviewConfig, "model" | "fallbackModels"> {
+): Pick<ReviewConfig, "model" | "fallbackModels" | "reviewerModelPolicy"> {
 	const readFile =
 		options.readFile ?? ((path: string) => readFileSync(path, "utf8"));
+	let profile: Record<string, unknown> | undefined;
 	try {
 		const parsed: unknown = JSON.parse(
 			readFile(options.configPath ?? MODEL_FALLBACKS_PATH),
 		);
-		if (!isRecord(parsed) || !isRecord(parsed.profiles)) {
-			return resolveSessionModelConfig(options);
+		if (isRecord(parsed) && isRecord(parsed.profiles)) {
+			const candidate = parsed.profiles.reviewer ?? parsed.profiles.worker;
+			if (isRecord(candidate)) profile = candidate;
 		}
-		const profile = parsed.profiles[REVIEWER_MODEL_PROFILE];
-		if (!isRecord(profile)) return resolveSessionModelConfig(options);
-		const model = normalizedModel(profile.primary);
-		if (!model) return resolveSessionModelConfig(options);
-		const fallbackModels: string[] = [];
-		if (Array.isArray(profile.fallbacks)) {
-			for (const candidate of profile.fallbacks) {
-				const fallback = normalizedModel(candidate);
-				if (
-					fallback &&
-					fallback !== model &&
-					!fallbackModels.includes(fallback)
-				) {
-					fallbackModels.push(fallback);
-				}
-			}
-		}
-		return { model, fallbackModels };
 	} catch {
-		return resolveSessionModelConfig(options);
+		/* Missing/malformed owner configuration uses scoped candidates. */
 	}
+	const primary = normalizedModel(profile?.primary);
+	const configured = primary
+		? [
+				primary,
+				...(Array.isArray(profile?.fallbacks)
+					? profile.fallbacks
+							.map(normalizedModel)
+							.filter((value): value is string => value !== null)
+					: []),
+			]
+		: [];
+	const candidates = configured.length
+		? configured
+		: [options.sessionModel, ...(options.sessionFallbackModels ?? [])]
+				.map(reviewerModelIdentifier)
+				.filter((value): value is string => value !== null);
+	return selectIndependentReviewerModels(candidates, [
+		options.sessionModel ?? {},
+		...(options.authorModels ?? []),
+	]);
 }
 
 /**
@@ -115,7 +98,7 @@ export function resolveReviewerModelConfig(
  */
 export const PR_REVIEW_CONFIG: ReviewConfig = {
 	// When model-fallbacks.json is unavailable, resolvePrReviewConfig() uses the
-	// active session model and its scoped retry candidates rather than stale source literals.
+	// distinct scoped retry candidates rather than stale source literals.
 	model: null,
 	fallbackModels: [],
 	minChangedLines: 0,

@@ -5,6 +5,10 @@ import {
 } from "../shared/review-deadline.js";
 import { parseReviewReport } from "../shared/review-report.js";
 import { hasCriticalSecurityFinding } from "../shared/review-severity.js";
+import {
+	isEligibleReviewerModel,
+	type ReviewerModelPolicy,
+} from "../shared/reviewer-model-policy.js";
 import type { PassTokenStore } from "./pass-token-store.js";
 import { getPassBlockingTestExecutionReason } from "./pr-review-dispatch.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
@@ -37,6 +41,8 @@ interface PendingReview {
 }
 
 interface KnownReview {
+	modelPolicy?: ReviewerModelPolicy;
+	modelVerified?: boolean;
 	headSha: string;
 	requiredTestCommandCount?: number;
 	deadline: ReviewDeadline;
@@ -83,6 +89,8 @@ export interface OrchestratorReviewerDiagnostic {
 
 export interface OrchestratorReviewDeadlineAdapter {
 	readonly protocol: "review-deadline-v1";
+	/** Trusted runtime binds selection and every retry to the candidate policy. */
+	readonly modelSelectionProtocol?: "reviewer-model-selection-v1";
 	/** Trusted runtime must register request ownership before any dispatch.
 	 * Every spawn/fallback/retry must call beforeAttempt and use its remaining
 	 * budget and signal. Unregistered requests must refuse, never run unbounded.
@@ -93,7 +101,8 @@ export interface OrchestratorReviewDeadlineAdapter {
 		headSha: string;
 		deadline: ReviewDeadline;
 		signal: AbortSignal;
-		beforeAttempt: () => number;
+		modelPolicy?: ReviewerModelPolicy;
+		beforeAttempt: (actualModel?: string) => number;
 	}): { cancel: () => void; dispose: () => void };
 }
 
@@ -423,6 +432,16 @@ export function createOrchestratorReviewerExecution(
 					);
 					return true;
 				}
+				if (known?.modelPolicy && !known.modelVerified) {
+					review.resolve(
+						refuse(
+							"Reviewer model selection was not verified by the trusted runtime; PASS refused.",
+							review.headSha,
+							matchedRequestId,
+						),
+					);
+					return true;
+				}
 				if (expired && known) {
 					review.resolve({
 						...reviewDeadlineExceeded(known.deadline),
@@ -496,6 +515,14 @@ export function createOrchestratorReviewerExecution(
 						input.headSha,
 					);
 				}
+				if (
+					input.config.reviewerModelPolicy &&
+					adapter.modelSelectionProtocol !== "reviewer-model-selection-v1"
+				)
+					return refuse(
+						"PR review refused: trusted independent model selection adapter unavailable. Use the host bridge.",
+						input.headSha,
+					);
 				if (deadline.remainingMs() <= 0)
 					return reviewDeadlineExceeded(deadline);
 				const requestId = createRequestId();
@@ -524,6 +551,7 @@ export function createOrchestratorReviewerExecution(
 				if (deadline.remainingMs() <= 0)
 					return reviewDeadlineExceeded(deadline);
 				const known: KnownReview = {
+					modelPolicy: input.config.reviewerModelPolicy,
 					headSha,
 					requiredTestCommandCount: input.requiredTestCommandCount,
 					deadline,
@@ -540,7 +568,18 @@ export function createOrchestratorReviewerExecution(
 						headSha,
 						deadline,
 						signal: controller.signal,
-						beforeAttempt: () => {
+						modelPolicy: input.config.reviewerModelPolicy,
+						beforeAttempt: (actualModel) => {
+							if (known.modelPolicy) {
+								if (!isEligibleReviewerModel(actualModel, known.modelPolicy)) {
+									known.expired = true;
+									controller.abort();
+									throw new Error(
+										"Independent reviewer model selection refused.",
+									);
+								}
+								known.modelVerified = true;
+							}
 							const remaining = deadline.remainingMs();
 							if (remaining <= 0 || controller.signal.aborted)
 								throw new Error(

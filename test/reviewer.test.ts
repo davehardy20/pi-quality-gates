@@ -20,6 +20,7 @@ import {
 	parseReviewReport,
 } from "../src/shared/review-report.js";
 import type { ReviewReport } from "../src/shared/review-types.js";
+import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
 describe("parseReviewReport", () => {
 	it("parses a well-formed review report", () => {
@@ -600,6 +601,57 @@ describe("createReviewerExecution model fallback", () => {
 		});
 		expect(calls).toEqual(["openai-codex/gpt-5.5", "zai/glm-5.2"]);
 		expect(result.report?.status).toBe("PASS");
+	});
+
+	it("tries only distinct reviewer candidates in their configured order", async () => {
+		const selection = selectIndependentReviewerModels(
+			["p/author", "p/first", "p/author", "p/second", "p/third"],
+			[{ provider: "P", id: "AUTHOR" }],
+		);
+		const calls: Array<string | null> = [];
+		const exec = createReviewerExecution({
+			getPromptsDir: () => "/prompts",
+			readSystemPrompt: () => "sys",
+			renderTaskTemplate: () => "task",
+			spawnReviewer: async (_task, _system, config) => {
+				calls.push(config.model);
+				return config.model === "p/second"
+					? passResult(config.model)
+					: emptyFailureResult(config.model ?? "default");
+			},
+		});
+		const result = await exec.runAttempt({
+			task: "t",
+			files: ["a.ts"],
+			cwd: "/r",
+			diff: "stub",
+			config: { ...makeConfig(null), ...selection },
+		});
+		expect(calls).toEqual(["p/first", "p/second"]);
+		expect(result.report?.status).toBe("PASS");
+	});
+
+	it("refuses an author model inserted into an already selected config", async () => {
+		const selection = selectIndependentReviewerModels(
+			["p/reviewer"],
+			[{ provider: "p", id: "author" }],
+		);
+		const spawnReviewer = vi.fn(async () => passResult("p/author"));
+		const exec = createReviewerExecution({
+			getPromptsDir: () => "/prompts",
+			readSystemPrompt: () => "sys",
+			renderTaskTemplate: () => "task",
+			spawnReviewer,
+		});
+		const result = await exec.runAttempt({
+			task: "t",
+			files: ["a.ts"],
+			cwd: "/r",
+			diff: "stub",
+			config: { ...makeConfig(null), ...selection, model: "P/AUTHOR" },
+		});
+		expect(result.report).toBeNull();
+		expect(spawnReviewer).not.toHaveBeenCalled();
 	});
 
 	it("retries when startup noise is the only child output", async () => {

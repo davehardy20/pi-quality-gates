@@ -51,7 +51,7 @@ describe("PR reviewer config", () => {
 				}),
 		});
 
-		expect(result).toEqual({
+		expect(result).toMatchObject({
 			model: "provider/primary",
 			fallbackModels: ["provider/fallback"],
 		});
@@ -71,22 +71,19 @@ describe("PR reviewer config", () => {
 			],
 		});
 
-		expect(result).toEqual({
-			model: "active/primary",
-			fallbackModels: ["fallback/first", "fallback/second"],
+		expect(result).toMatchObject({
+			model: "fallback/first",
+			fallbackModels: ["fallback/second"],
 		});
 	});
 
-	it("uses the active session model when model-fallbacks is malformed", () => {
-		const result = resolveReviewerModelConfig({
-			readFile: () => "{ malformed",
-			sessionModel: { provider: "session", id: "override" },
-		});
-
-		expect(result).toEqual({
-			model: "session/override",
-			fallbackModels: [],
-		});
+	it("fails closed when no distinct candidate exists after malformed configuration", () => {
+		expect(() =>
+			resolveReviewerModelConfig({
+				readFile: () => "{ malformed",
+				sessionModel: { provider: "session", id: "override" },
+			}),
+		).toThrow(/no distinct explicit reviewer model/);
 	});
 
 	it("allows enough time for host-side deep review", () => {
