@@ -19,6 +19,30 @@ import {
 } from "../shared/review-deadline.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
 
+// Accommodate ordinary native tool binaries without widening the total budget.
+const MAX_DEPENDENCY_FILE_BYTES = 128 * 1024 * 1024;
+const MAX_DEPENDENCY_TOTAL_BYTES = 1024 * 1024 * 1024;
+
+/** Fixed copy accounting, shared across every root/workspace dependency tree. */
+export function accountDependencyCopyBytes(
+	copiedBytes: number,
+	fileBytes: number,
+) {
+	if (
+		!Number.isSafeInteger(copiedBytes) ||
+		!Number.isSafeInteger(fileBytes) ||
+		copiedBytes < 0 ||
+		fileBytes < 0
+	)
+		throw new Error("Review dependency copy has invalid byte accounting.");
+	if (fileBytes > MAX_DEPENDENCY_FILE_BYTES)
+		throw new Error("Review dependency copy exceeds its per-file byte limit.");
+	const total = copiedBytes + fileBytes;
+	if (total > MAX_DEPENDENCY_TOTAL_BYTES)
+		throw new Error("Review dependency copy exceeds its total byte limit.");
+	return total;
+}
+
 const execute = promisify(execFile);
 const contains = (root: string, file: string) => {
 	const path = relative(root, file);
@@ -176,9 +200,7 @@ export async function createImmutableReviewCheckout(
 					);
 				}
 			} else if (stat.isFile()) {
-				bytes += stat.size;
-				if (stat.size > 64 * 1024 * 1024 || bytes > 1024 * 1024 * 1024)
-					throw new Error("Review dependency copy exceeds its byte limit.");
+				bytes = accountDependencyCopyBytes(bytes, stat.size);
 				await copyFile(from, to);
 				await chmod(to, stat.mode & 0o777);
 			} else

@@ -356,16 +356,16 @@ registered ordered `modelPolicy` to selection and every retry, call
 work. An unavailable capability, excluded model or missing runtime verification
 refuses PASS. Prompt instructions and category defaults cannot supply this authority.
 
-
 ## Captured-commit host reviews
 
 The host bridge reviews a detached checkout of the captured HEAD. It copies
 installed root/workspace node_modules into a private temporary directory and
 rewrites workspace links to the captured packages. Live ignored build outputs
 are not copied, and no dependency installation or checkout hooks/filters run.
-Dependency copies are bounded to 100,000 entries, 1 GiB total, 64 MiB per file,
-and the existing review deadline. External dependency links require a local
-installation; an unsupported layout blocks review rather than using live files.
+Dependency copies are bounded to 100,000 entries, 1 GiB total, 128 MiB per file,
+and the existing review deadline. The per-file allowance accommodates ordinary
+native validation binaries; it does not increase the aggregate copy budget.
+External dependency links require a local installation; an unsupported layout blocks review rather than using live files.
 
 Safe validation and Git evidence stay within that checkout, including explicit
 runner cwd arguments. The actual caller context still supplies model/auth

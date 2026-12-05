@@ -33,7 +33,7 @@ Agent calls git_safe push / gh_safe pr_create
 Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.ts`) — a closure over `Map<string, PassToken>` keyed by sha.
 
 | Method | Behaviour |
-|---|---|
+| --- | --- |
 | `hasPass(sha)` | Check if token exists for sha |
 | `stampPass(token)` | Store token — **only `reportStatus: "PASS"` stamps**; empty/whitespace shas rejected; silently no-ops otherwise |
 | `get(sha)` | Retrieve token |
@@ -54,7 +54,7 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 **Complete truth table:**
 
 | action | headSha | reviewReport | tokens.hasPass | → verdict |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `other` | * | * | * | **noop** (pass through) |
 | `push`/`pr_create` | * | CRITICAL security | * | **escalate** (`requiresHumanAck: true`) |
 | `push`/`pr_create` | valid | status=PASS, `diffCoverage.truncated` | * | **block** (PARTIAL — partial coverage; no stamp) |
@@ -186,7 +186,7 @@ captured commit rather than the live worktree:
   filters disabled, so no repository-selected code runs on the host during
   materialization. Unsupported filter configuration keys refuse.
 - Installed root/workspace `node_modules` are copied into the captured checkout
-  (never installed), bounded to 100,000 entries, depth 64, 64 MiB per file and
+  (never installed), bounded to 100,000 entries, depth 64, 128 MiB per file and
   1 GiB total, under the review deadline. During dependency copying, entries
   named `.git`, `.cache`, `.vite`, `.vite-temp`, `.vitest` and `.turbo` are skipped.
   Workspace/package-manager symlinks are rewritten to point inside the captured
@@ -325,7 +325,7 @@ Discovery accepts contained file symlinks without traversing them; metadata cons
 **Recommended commands per ecosystem:**
 
 | Ecosystem | Commands | Scope |
-|---|---|---|
+| --- | --- | --- |
 | TypeScript (vitest) | `run_vitest <test-files>` → `run_typecheck` (per project) → `run_biome <changed supported files>` | Targeted first |
 | TypeScript (`node --test`) | `run_node_test <test-files>` → `run_typecheck` (per project) → `run_biome <changed supported files>` | Targeted first |
 | Python | `run_pytest <test-files>` → broad `run_pytest` → `run_ruff <changed-python-files>` | Targeted tests plus required lint |
@@ -543,7 +543,7 @@ and the push/pr_create gate remains fail-closed until the exact HEAD has a PASS 
 Located in `src/pr-gate/prompts/`:
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `system.md` | Full system prompt — all 7 review domains inline, test execution instructions, output format |
 | `task-template.md` | Task prompt template with `{{TASK}}`, `{{FILES}}`, `{{DIFF}}`, `{{TEST_PLAN}}`, `{{EXTRA_INSTRUCTIONS}}` placeholders |
 
@@ -561,7 +561,7 @@ The 7 review domains (source: `src/shared/review-checklist.md`):
 Registered in `src/pr-gate/index.ts`:
 
 | Command / Tool | Behavior |
-|---|---|
+| --- | --- |
 | `/pr-review [baseRef]` | Run PR review for current HEAD. Optional base ref arg. `status` subcommand shows state. |
 | `/pr-review-status` | Show PR review state |
 | `/pr-gate-status` | Show push gate state (enabled, gated actions, tokens) |
@@ -624,7 +624,7 @@ return even when the HEAD already has a token.
 ## Change-entrypoints
 
 | To change... | Start at | Watch out for |
-|---|---|---|
+| --- | --- | --- |
 | Gated actions (push/pr_create) | `src/pr-gate/push-gate-hook.ts` → `DEFAULT_GATED_ACTIONS` | Must also update `inferAction` |
 | Gate decision logic | `src/pr-gate/gate-decision.ts` → `decidePushGate` | Must maintain fail-closed invariants |
 | PASS token behaviour | `src/pr-gate/pass-token-store.ts` | Only "PASS" stamps; no persistence |
@@ -684,7 +684,7 @@ return even when the HEAD already has a token.
 ## Source map
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `src/pr-gate/index.ts` | Extension entry point, command + tool registration, state factory |
 | `src/pr-gate/gate-decision.ts` | Pure decision core (`decidePushGate`) |
 | `src/pr-gate/push-gate-hook.ts` | `tool_call` interceptor (veto-only) |
