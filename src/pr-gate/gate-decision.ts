@@ -92,6 +92,8 @@ export function decidePushGate(input: PushGateInput): GateDecision {
   // If a review report just arrived, evaluate it FIRST — it may stamp a token
   // (PASS), escalate (CRITICAL security), or send us to the fix loop (ISSUES).
   if (reviewReport) {
+    // New evidence supersedes any earlier PASS, including escalations.
+    tokens.invalidate(headSha);
     if (hasCriticalSecurityFinding(reviewReport)) {
       return {
         verdict: "escalate",

@@ -19,6 +19,25 @@ function makeReport(overrides: Partial<ReviewReport> = {}): ReviewReport {
 }
 
 describe("decidePushGate", () => {
+  it.each(["ISSUES", "CANNOT_REVIEW"] as const)(
+    "revokes an older PASS when a %s report arrives",
+    (status) => {
+      const tokens = createPassTokenStore();
+      tokens.stampPass({ sha: "head123", passedAt: 1, reportStatus: "PASS" });
+      const input = {
+        action: "push" as const,
+        headSha: "head123",
+        baseSha: "base000",
+        tokens,
+      };
+      expect(
+        decidePushGate({ ...input, reviewReport: makeReport({ status }) })
+          .verdict,
+      ).toBe("block");
+      expect(decidePushGate(input).verdict).toBe("block");
+    },
+  );
+
   describe("push / pr_create with an active PASS token for HEAD", () => {
     it("ALLOWs when a PASS token exists for the exact HEAD sha", () => {
       const tokens = createPassTokenStore();

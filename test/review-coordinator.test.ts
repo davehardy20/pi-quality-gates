@@ -70,6 +70,35 @@ function createCoordinator(opts?: {
 }
 
 describe("createReviewCoordinator (shared by /pr-review and pr_review)", () => {
+	it.each(["command", "tool"] as const)(
+		"revokes PASS on an explicit %s re-review even when lint blocks kickoff",
+		(origin) => {
+			const { coordinator, state, dispatch } = createCoordinator();
+			state.tokens.stampPass({
+				sha: "abc123",
+				passedAt: 1,
+				reportStatus: "PASS",
+			});
+			const result = coordinator.startReview({
+				ctx: createContext({
+					branch: [
+						{
+							type: "custom_message",
+							customType: "post-turn-linter-status",
+							details: { status: "findings" },
+						},
+					],
+				}),
+				state,
+				origin,
+				baseRef: "master",
+			});
+			expect(result.status).toBe("blocked");
+			expect(state.tokens.hasPass("abc123")).toBe(false);
+			expect(dispatch).not.toHaveBeenCalled();
+		},
+	);
+
 	it("returns 'disabled' and never starts when the gate is disabled", () => {
 		const state = createPrGateState({ enabled: false });
 		const { coordinator, dispatch } = createCoordinator({ state });
