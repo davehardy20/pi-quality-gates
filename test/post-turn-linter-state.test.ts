@@ -183,6 +183,43 @@ describe("post-turn linter state transitions", () => {
 		},
 	);
 
+	it("retains a failed LSP-only file alongside an unrelated successful CLI file", async () => {
+		const yaml = "/repo/settings.yaml";
+		const pipeline = createLinterPipeline({
+			cwd: "/repo",
+			adapters: [
+				{
+					name: "cli",
+					key: "api:markdownlint",
+					run: async (files) => clean(files),
+				},
+				{
+					name: "lsp",
+					key: "lsp",
+					run: async (files) =>
+						files.includes(yaml)
+							? {
+									...clean([]),
+									kind: "tool-error",
+									hasToolErrors: true,
+									toolErrorFiles: [yaml],
+									report: "LSP sync failed",
+									signature: "lsp-error",
+								}
+							: clean([]),
+				},
+			],
+			loadConfig: () => ({
+				...DEFAULT_CONFIG,
+				linters: { ".ts": { type: "api" as const, name: "markdownlint" } },
+			}),
+		});
+		const f = await fixture(pipeline.runChecks);
+		await f.turn([a, yaml]);
+		await f.turn(["/repo/notes.txt"]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+	});
+
 	it("runs queued changes after cooldown without requiring another turn", async () => {
 		vi.useFakeTimers();
 		const f = await fixture(async (files) => clean(files), 15_000);

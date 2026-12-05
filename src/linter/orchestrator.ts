@@ -502,7 +502,10 @@ export function createLinterOrchestrator(
 		}
 		if (result.kind !== "clean") {
 			const cleanSet = new Set(verifiedClean);
-			for (const file of checked.length ? checked : filesToLint) {
+			const failedCoverage = [
+				...new Set([...checked, ...(result.toolErrorFiles ?? [])]),
+			];
+			for (const file of failedCoverage.length ? failedCoverage : filesToLint) {
 				if (cleanSet.has(file)) continue;
 				unresolved.set(file, {
 					kind: result.toolErrorFiles?.includes(file)
