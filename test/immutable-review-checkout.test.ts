@@ -1,19 +1,26 @@
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
+	closeSync,
 	existsSync,
+	ftruncateSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
+	readSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
+	writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	accountDependencyCopyBytes,
 	createImmutableReviewCheckout,
 	createImmutableReviewerExecution,
 } from "../src/pr-gate/immutable-review-checkout.js";
@@ -62,6 +69,18 @@ function fixture() {
 		},
 	};
 }
+function sparseDependency(file: string, bytes: number) {
+	const fd = openSync(file, "wx", 0o700);
+	try {
+		ftruncateSync(fd, bytes);
+		writeSync(fd, Buffer.from("start"), 0, 5, 0);
+		writeSync(fd, Buffer.from("end"), 0, 3, bytes - 3);
+	} finally {
+		closeSync(fd);
+	}
+	chmodSync(file, 0o751);
+}
+
 const pass: ReviewerResult = {
 	report: {
 		status: "PASS",
@@ -78,6 +97,45 @@ const pass: ReviewerResult = {
 	stderr: "",
 	command: "fixture",
 };
+
+describe("dependency copy byte accounting", () => {
+	it("accepts the fixed 128 MiB per-file boundary", () => {
+		expect(accountDependencyCopyBytes(0, 128 * 1024 * 1024)).toBe(
+			128 * 1024 * 1024,
+		);
+		expect(accountDependencyCopyBytes(0, 0)).toBe(0);
+	});
+
+	it("rejects a file one byte over 128 MiB even below the total budget", () => {
+		expect(() => accountDependencyCopyBytes(0, 128 * 1024 * 1024 + 1)).toThrow(
+			"per-file byte limit",
+		);
+	});
+
+	it("preserves the independent 1 GiB aggregate boundary across files", () => {
+		let copied = 0;
+		for (let file = 0; file < 8; file++)
+			copied = accountDependencyCopyBytes(copied, 128 * 1024 * 1024);
+		expect(copied).toBe(1024 * 1024 * 1024);
+		expect(accountDependencyCopyBytes(copied, 0)).toBe(copied);
+		// A one-byte file fits the per-file cap; only the total can reject it.
+		expect(() => accountDependencyCopyBytes(copied, 1)).toThrow(
+			"total byte limit",
+		);
+	});
+
+	it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+		"refuses invalid accounting input %s",
+		(value) => {
+			expect(() => accountDependencyCopyBytes(value, 0)).toThrow(
+				"invalid byte accounting",
+			);
+			expect(() => accountDependencyCopyBytes(0, value)).toThrow(
+				"invalid byte accounting",
+			);
+		},
+	);
+});
 
 describe("captured review checkout", () => {
 	it.each(["absolute", "relative", "chained"])(
@@ -164,6 +222,56 @@ describe("captured review checkout", () => {
 		expect(existsSync(join(checkout.cwd, "stale.generated.js"))).toBe(false);
 		expect(existsSync(join(checkout.cwd, "node_modules/.vite"))).toBe(false);
 		await checkout.assertUnchanged();
+	});
+
+	it("copies an ordinary dependency executable larger than 64 MiB", async () => {
+		const f = fixture();
+		const relative = "node_modules/@biomejs/cli-darwin-arm64/biome";
+		const installed = join(f.cwd, relative);
+		mkdirSync(dirname(installed), { recursive: true });
+		// Exact size of the installed binary that blocked native SDK acceptance.
+		const bytes = 84_933_216;
+		sparseDependency(installed, bytes);
+		const checkout = await createImmutableReviewCheckout(
+			f.cwd,
+			f.sha,
+			createReviewDeadline(60_000),
+		);
+		checkouts.push(checkout);
+		const copied = join(checkout.cwd, relative);
+		expect(statSync(copied).size).toBe(bytes);
+		expect(statSync(copied).mode & 0o777).toBe(0o751);
+		const fd = openSync(copied, "r");
+		try {
+			const start = Buffer.alloc(5);
+			const end = Buffer.alloc(3);
+			expect(readSync(fd, start, 0, 5, 0)).toBe(5);
+			expect(readSync(fd, end, 0, 3, bytes - 3)).toBe(3);
+			expect(start.toString()).toBe("start");
+			expect(end.toString()).toBe("end");
+		} finally {
+			closeSync(fd);
+		}
+		await checkout.assertUnchanged();
+		await checkout.dispose();
+		expect(existsSync(checkout.cwd)).toBe(false);
+		expect(
+			f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
+		).toHaveLength(1);
+	});
+
+	it("refuses an oversized dependency file and removes its temporary worktree", async () => {
+		const f = fixture();
+		const installed = join(f.cwd, "node_modules/pkg/oversized");
+		mkdirSync(dirname(installed), { recursive: true });
+		sparseDependency(installed, 128 * 1024 * 1024 + 1);
+		await expect(
+			createImmutableReviewCheckout(f.cwd, f.sha, createReviewDeadline(60_000)),
+		).rejects.toThrow("per-file byte limit");
+		expect(statSync(installed).size).toBe(128 * 1024 * 1024 + 1);
+		expect(
+			f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
+		).toHaveLength(1);
 	});
 
 	it("rewrites workspace dependency links to the captured package", async () => {
