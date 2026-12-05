@@ -34,9 +34,9 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 
 **Invariants:**
 - Only one run at a time (`runInProgress` guard).
-- Cooldown enforced: `now - lastRunAt >= cooldownMs`.
+- Cooldown enforced: `now - lastRunAt >= cooldownMs`. A run suppressed by cooldown is **rescheduled** (`scheduleLint`), and remaining queued files are drained after a completed run, so queued files are never silently dropped.
 - Modified files capped at `MAX_MODIFIED_FILES = 1000` (`src/linter/config-loader.ts`).
-- Files that were "clean" and haven't changed (same mtime+size) are skipped (`recentlyClean` cache).
+- Only files with **affirmative successful validation** (`cleanFiles`) enter the `recentlyClean` cache, and a cached entry is only reused while the file is unchanged (same mtime+size). A file whose validator failed (tool error, or a findings result implicating it) stays **unresolved** until a later check validates it clean or the file is deleted; it is not automatically re-linted on the next turn — it is rechecked only when another edit re-queues it or a manual run includes it, and a suppressed/cooldown run drains queued files. A clean LSP result cannot override CLI findings or failed-tool coverage on the same file.
 - Signature dedup prevents re-reporting identical findings (`lastReportedSignature`).
 
 ## Pipeline and adapter model
@@ -51,7 +51,7 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 5. Run all extension adapters in parallel (`Promise.all`).
 6. Run LSP adapter separately on all filtered files (always last).
 7. Merge all results via `mergeValidationOutcomes`.
-8. Record `checkedFiles` routed to a validator and `skippedFiles` with no validator.
+8. Record `checkedFiles` routed to a validator and `skippedFiles` with no validator. Each adapter outcome is annotated with per-file `cleanFiles`/`toolErrorFiles`; a file is only cached clean when **every** validator covering it succeeded, so a clean LSP result cannot override CLI findings or missing-tool coverage.
 9. If findings: append `buildCodeExcerptSection` (code snippets around issue lines).
 
 ### Adapter interface
@@ -76,7 +76,7 @@ Spawns CLI linters as child processes. Three execution modes:
 | `workspace` | Groups by project root (walks up to `Cargo.toml`, `package.json`, `.tflint.hcl`, `.git`); no file args |
 | `project-root` | Groups by explicit `rootMarker`; no file args |
 
-Exit-code semantics: 0 → `clean`; non-zero → `findings`; spawn error/timeout → `tool-error`.
+Exit-code semantics: 0 → `clean`; a non-zero exit **with diagnostics** → `findings`; a non-zero exit without output, a spawn error/timeout, or a command-prefixed error result → `tool-error`.
 
 **Biome special handling**: `BIOME_ROOT_MARKERS` (`biome.json`, `biome.jsonc`, `package.json`, `.git`) and `groupFilesByExecutionCwd` run Biome from the project root holding its config. That cwd must always contain the file: Biome aborts with an internal `ignore` crate panic (`Message: path is expected to be under the root`) when an argument lies outside its working directory, and because that crash output carries no path-localized findings the report degrades to a phantom affected file (`Affected files: Source Location: /Users/runner/.cargo/...`). When no marker root exists, the caller cwd is used only if the file lives under it, otherwise the file's own directory — so scratch files written outside any project (for example under `/tmp`) get linted rather than crashing the run.
 
@@ -151,13 +151,15 @@ Defined in `src/linter/types.ts`:
 | Type | Values |
 |---|---|
 | `ValidationKind` | `"clean"` \| `"findings"` \| `"tool-error"` |
-| `ValidationOutcome` | `{ kind, report, affectedFiles, signature, checkedFiles? }` |
+| `ValidationOutcome` | `{ kind, report, affectedFiles, signature, checkedFiles?, cleanFiles?, toolErrorFiles?, hasToolErrors? }` — `cleanFiles` are affirmatively validated (cache-safe); `toolErrorFiles`/`hasToolErrors` mark failed tool coverage that must survive composition |
 | `ReportMode` | `"report-only"` \| `"auto-follow-up"` |
 | `CombinedValidationOutcome` | Extends `ValidationOutcome` with `reportMode`, required `checkedFiles`, and `skippedFiles` |
 
-Merging logic (`src/linter/outcome-merger.ts`): `findings > tool-error > clean`. If any findings exist, the merged kind is `findings`; tool-errors are appended to the findings report.
+Merging logic (`src/linter/outcome-merger.ts`): `findings > tool-error > clean`. If any findings exist, the merged kind is `findings`; tool-errors are appended to the findings report, and a validator that returns a non-clean kind with an empty report gets a synthetic `Validator returned <kind> without diagnostics.` line so failures are never silent.
 
-The pipeline derives coverage after adapter execution. Status and findings summaries use `checkedFiles` for the checked count and report `skippedFiles` separately. Only checked files without findings enter the `recentlyClean` cache.
+The pipeline derives coverage after adapter execution. Status and findings summaries use `checkedFiles` for the checked count and report `skippedFiles` separately. Only `cleanFiles` (every covering validator succeeded) enter the `recentlyClean` cache.
+
+The orchestrator additionally keeps an **unresolved map** across turns: files that were checked but not affirmatively clean (findings, tool errors, or failed LSP coverage) keep their per-file diagnostic blocks (`retainFileReport` in `src/linter/report-builder.ts`) and are re-presented on subsequent runs until they validate clean; a deleted file is dropped from the map, and its removal re-queues it if the deletion itself is a modification. Unresolved state is persisted in the `post-turn-linter-status` session entries and restored on `initialize`/`session_tree` (branch navigation re-initializes from the newly active branch; a `clean` status entry resets it). Status messages report `unresolvedFiles` with `{ file, kind, toolError }`. A `generation` counter cancels in-flight reporting, fix turns and deferred timers when the session re-initializes or shuts down.
 
 ## Core shim (`src/linter/core.ts`)
 
@@ -178,17 +180,17 @@ A transitional re-export module for backward compatibility during refactoring. R
 ## Invariants
 
 1. Only one lint run at a time (`runInProgress` guard).
-2. Cooldown enforced before turn-end runs.
+2. Cooldown enforced before turn-end runs; suppressed or leftover queued files are rescheduled and drained, never dropped.
 3. Modified files capped at 1000.
-4. Checked, clean files with unchanged mtime+size are not re-linted; skipped files are never cached as clean.
+4. Only affirmatively validated files (`cleanFiles`) are cached as clean; files with failed tool coverage stay unresolved until a later successful check or deletion; skipped files are never cached as clean.
 5. Signature dedup prevents re-reporting identical findings.
-6. LSP adapter always runs after extension adapters and receives all filtered files.
+6. LSP adapter always runs after extension adapters and receives all filtered files; its failed coverage is retained even when another validator is clean.
 7. Sidecar files written atomically with `mode: 0o600`; secrets always redacted.
 8. Built-in ignored artifacts (`agent/plans/*.md`) are never linted.
 
 ## Common failure modes
 
-- **Linter not found**: CLI linter binary missing → adapter returns `tool-error`, which is merged into findings report.
+- **Linter not found**: CLI linter binary missing → adapter returns `tool-error` (a non-zero exit without diagnostics is also converted to `tool-error`), which is merged into the findings report and leaves the affected files unresolved until a later successful check or deletion.
 - **Go tool missing**: The default Go adapter requires both `gofmt` and `go` on `PATH`; a missing command is reported as a tool error rather than clean.
 - **Go module not found**: `go vet ./...` runs from the modified file's directory when no parent `go.mod` exists, so the resulting module error is surfaced rather than silently skipped.
 - **Unsupported extension**: Files not routed to an extension adapter or completed LSP check appear in `skippedFiles` and are excluded from the checked count.

@@ -6,16 +6,19 @@
 
 ```bash
 npm run typecheck   # tsc --noEmit — type-check only
-npm run lint        # biome check src test — lint/format gate (same as CI & /pr-review)
+npm run lint        # biome check src test — lint/format gate over the whole src/ and test/ trees (same scope as CI)
 npm run test        # vitest run — run all tests once (CI mode)
 npm run test:watch  # vitest — watch mode
 npm run build       # tsc -p tsconfig.build.json → dist/
 npm run mutation    # stryker run — mutation testing (see below)
+npm run audit       # npm audit --audit-level=high — enforced in CI when a lockfile exists
 ```
 
-**Stryker mutation testing**: `stryker.config.json` runs the Vitest runner against `src/**/*.ts` (per-test coverage analysis, thresholds 60/80, no `break`). It is expensive (full suite per mutant) — run it locally for targeted CRAP-risk work, not on every change.
+**Stryker mutation testing**: `stryker.config.json` runs the Vitest runner against `src/**/*.ts` (per-test coverage analysis, thresholds 60/80, no `break`). It is expensive (full suite per mutant) — run it locally for targeted CRAP-risk work, not on every change. It ignores `dist`, `coverage`, `node_modules`, `.seeds/**` and `.omo/**`.
 
-Formatting/linting is via Biome **2.6.6** (exact package pin and matching `/biome.json` schema); the `npm run lint` script runs `biome check src test` — the same gate CI and `/pr-review` use. Keep a PATH-installed Biome on the same version when using it for post-turn checks to avoid contradictory formatting results.
+Formatting/linting is via Biome **2.6.6** (exact package pin and matching `/biome.json` schema); the `npm run lint` script runs `biome check src test`, checking the whole `src`/`test` trees — the same scope CI checks. PR-review Biome validation is not this gate: review proposes `run_biome` over the existing changed supported JS/TS/JSON/JSONC files, scoped by the repository's own Biome `files.includes` (see [Biome scope in PR-review validation](review-biome-scope.md)). Required typechecking stays whole-project per discovered `tsconfig.json`. Keep a PATH-installed Biome on the same version when using it for post-turn checks to avoid contradictory formatting results.
+
+Runtime: Node **>=22.19.0** (`package.json` engines). Development dependencies pin `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` at exact **1.7.0**; the reviewer SDK admission list accepts exact 1.3.0 or 1.7.0 installations (see [PR Gate](pr-gate.md)). `package.json` also carries npm `overrides` (cross-spawn, minimatch, katex, qs) to keep the audit graph clean — CI enforces `npm run audit` when a lockfile is present, so keep overrides in sync with any dependency bump.
 
 Markdown formatting stays with markdownlint; Biome's new Markdown formatter is disabled so it does not rewrite review templates. Preserve the lockfile's existing two-space indentation when updating dependencies. Biome treats lockfiles as protected files and cannot format them, even with an explicit path or formatter override.
 
@@ -78,6 +81,7 @@ Files with 2-space indent (biome.json override):
 | `test/linter-pipeline.test.ts` | Integration | Full linter pipeline — markdownlint execution, CLI linters, project-root/workspace modes, multi-file grouping, checked/skipped coverage, tool-error handling, code excerpts, outcome merging, LSP adapter independence. Creates real executable fake linter scripts. |
 | `test/markdownlint-characterization.test.ts` | Integration | **Characterization tests** locking byte-level output of `runMarkdownlint`, `formatMarkdownlintResults`, and adapter `.run()`. Designed to be unmodified during refactoring. File header documents the refactor invariant. |
 | `test/post-turn-linter-coverage.test.ts` | Unit/integration | Verifies the orchestrator reports actual checked and skipped files instead of counting every queued path as checked. |
+| `test/post-turn-linter-state.test.ts` | Unit/integration | Unresolved-check persistence across turns/branch restore, cooldown queue draining, per-file finding retention, clean-cache discipline and status-message `unresolvedFiles` reporting. |
 | `test/post-turn-linter-fix-prompt.test.ts` | Unit/integration | Verifies fix prompt instructs agent to continue active task. Uses `createLinterOrchestrator` with fully-mocked deps. Simulates full lifecycle: `initialize` → `onToolExecutionEnd` → `onTurnEnd`. |
 | `test/sidecar.test.ts` | Integration | Secret redaction, sidecar write with metadata, recovery modes (metadata/preview/slice/full), session ID derivation, recovery arg parsing, env-var sidecar directory. Real filesystem I/O. |
 | `test/lsp-auto-installer-characterization.test.ts` | Characterization | `installLanguageServer` observable fallback chain: existing binary, rustup for rust-analyzer, `go install` for gopls, npm global install, local project install (lockfile-detected package manager: bun/pnpm/yarn/npm), undefined on unsupported/failed. Skipped on Windows; controls `PATH` with temp dirs and fake executables. |
@@ -98,6 +102,7 @@ Files with 2-space indent (biome.json override):
 | `test/pr-gate-test-execution.test.ts` | Unit + integration | Project ecosystem detection, test command recommendation, plan formatting. Tests against real project root. Creates temp dirs with `go.mod`. |
 | `test/pr-gate-python-partitions.test.ts` | Unit | Trusted global partition policy, literal selector and path safety, complementary full-scope plans, unchanged defaults/targeted checks and per-call/aggregate budgets. Fabricated projects/settings only. |
 | `test/pr-gate-python-partition-dispatch.test.ts` | Inert integration | Complete partition and Ruff plan through dispatch, host task rendering and fake orchestrator ports; incomplete lint reports and excessive total budgets block PASS. No real SDK, reviewer, credentials or Git. |
+| `test/path-containment.test.ts` | Unit | Shared `isWithinDirectory` lexical containment contract and its `displayPath` consumption; only the CLI linter adapter and `displayPath` import `isWithinDirectory`. |
 | `test/pr-gate-ruff-validation.test.ts` | Unit | Required existing-file Python lint across ecosystems; deleted, excluded, unsafe and symlink paths; JSON arguments; closed/legacy tool grants and active prompts. No Ruff execution. |
 | `test/pr-gate-workspace-validation.test.ts` | Unit | Fabricated pnpm/npm/Yarn workspace fixtures: package-local runners/loaders, all-project typechecking, missing project coverage, JSON argument rendering, trusted timeout keys, metadata/path safety and discovery bounds. |
 | `test/reviewer-startup-canary.test.ts` | Unit | Inert startup/bind/dispose ports; closed resources, no model/tools/extensions, authority/time/cancellation and awaited cleanup. No SDK import. |
@@ -109,7 +114,11 @@ Files with 2-space indent (biome.json override):
 | `test/review-coordinator.test.ts` | Unit | Shared coordinator eligibility/in-progress guard: disabled, unknown HEAD, dirty linter, already-passed, explicit base-ref re-review, in-progress dedup, PASS/escalation background messages, compact kickoff contract (no bulky content). |
 | `test/pr-review-tool.test.ts` | Unit | `pr_review` custom tool: contract exposure, kickoff/already-passed/base-ref/linter/HEAD/disabled/in-progress states, no bulky details, non-deadlocking async execute. |
 | `test/reviewer-sdk-auth-check.test.ts` | Fabricated child fixture | Optional auth-contract checks: active-key and post-removal persistence, nested files, bounded traversal, symlink rejection, SDK metadata and cleared ambient credentials. Never imports the installed SDK. |
+| `test/reviewer-model-policy.test.ts` | Unit | Canonical model identities, trusted-author exclusions, unknown-author provenance, order preservation, no-eligible-model refusal and eligibility re-checks. |
+| `test/immutable-review-checkout.test.ts` | Integration (real Git fixtures) | Captured detached-HEAD checkout against real temporary Git repositories: hook/filter disabling, tracked-symlink containment, dependency-copy separation from live edits and ignored build outputs, workspace-link rewriting, integrity recheck, cleanup, unconfirmed-termination retention and cancellation. Uses real `git init`/commit/worktree fixtures, not pure logic. |
 | `test/reviewer.test.ts` | Unit | Report parser: well-formed report, malformed test execution status, missing marker, case-insensitivity, embedded-in-large-output (500KB prefix). |
+| `test/review-scope-command-safety.test.ts` | Integration (real Git fixtures) | Literal metacharacter refs and file paths across scope helpers, commit resolution and fail-closed Git errors without shell expansion. |
+| `test/dependency-compatibility.test.ts` | Unit | Patched dependency behaviour: `minimatch` glob matching and `escapeGlob` literal-punctuation escaping, real `micromark` rendering of inline and block math (inline/display/katex classes), and disabled untrusted math hyperlinks. |
 
 ## Patterns for adding tests
 
@@ -198,7 +207,7 @@ npm run typecheck
 npm run lint
 npm run test
 
-# `npm run lint` runs `biome check src test` — the same gate CI and /pr-review use.
+# `npm run lint` runs `biome check src test`, covering the whole `src`/`test` trees (the same scope CI checks).
 ```
 
 If you change gate decision logic: add cases to `test/pr-gate-gate-decision.test.ts`.

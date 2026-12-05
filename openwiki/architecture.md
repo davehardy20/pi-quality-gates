@@ -53,14 +53,20 @@ src/index.ts
 │    │    ├── src/pr-gate/orchestrator-reviewer-execution.ts ← opt-in verifier reviewer bridge (PI_PR_REVIEW_BRIDGE=orchestrator)
 │    │    ├── src/pr-gate/review-coordinator.ts ← shared review-start coordinator (/pr-review + pr_review)
 │    │    ├── src/pr-gate/pr-review-tool.ts ← agent-callable pr_review custom tool
+│    │    ├── src/pr-gate/immutable-review-checkout.ts ← captured detached-HEAD checkout wrapper for the host bridge
 │    │    └── src/pr-gate/reviewer.ts      ← default host reviewer bridge (createReviewerExecution + spawnReviewer)
-│    ├── src/pr-gate/pr-review-config.ts   ← tool policy + runtime model resolution
+│    │         └── src/pr-gate/reviewer-sdk-spawn.ts / reviewer-sdk-worker.mjs ← SDK child bootstrap (closed tools, private credential IPC)
+│    ├── src/pr-gate/pr-review-config.ts   ← tool policy + reviewer model selection (src/shared/reviewer-model-policy.ts)
 │    ├── src/pr-gate/auto-review-trigger.ts ← retired helper, not registered
 │    ├── src/pr-gate/reviewer-skip.ts
-│    └── src/pr-gate/test-execution.ts
+│    ├── src/pr-gate/test-execution.ts
+│    │    ├── src/pr-gate/workspace-validation.ts ← bounded static workspace discovery
+│    │    ├── src/pr-gate/vitest-routing.ts ← explicit Vitest test/config ownership
+│    │    └── src/pr-gate/biome-validation-scope.ts ← Biome files.includes scope resolution
+│    └── src/pr-gate/reviewer-startup-*     ← held, unregistered startup-admission harness
 │
 └── src/shared/  (shared infrastructure)
-     ├── path-utils.ts          ← path normalisation (leaf)
+     ├── path-utils.ts          ← path normalisation + isWithinDirectory containment (leaf)
      ├── runtime-detection.ts   ← sub-agent detection (leaf)
      ├── report-sidecar.ts      ← report persistence + recovery
      ├── lsp-service.ts         ← LSP client cache + lifecycle
@@ -68,11 +74,12 @@ src/index.ts
      ├── lsp-server-resolver.ts ← ext→server mapping + config
      ├── lsp-auto-installer.ts  ← language server install
      ├── lsp-utils.ts           ← file filtering/grouping
-     ├── review-config.ts       ← ReviewConfig interface
+     ├── review-config.ts       ← ReviewConfig interface (incl. reviewerModelPolicy)
      ├── review-report.ts       ← parseReviewReport (shared by both bridges)
      ├── review-types.ts        ← ReviewReport, Finding, Severity
      ├── review-severity.ts     ← threshold helpers
-     ├── review-scope.ts        ← diff gathering, gitignore filter
+     ├── review-scope.ts        ← diff gathering, gitignore filter (isolated Git argv)
+     ├── reviewer-model-policy.ts ← independent reviewer model selection policy
      └── review-checklist.md    ← 7-domain review checklist
 ```
 
@@ -82,7 +89,7 @@ src/index.ts
 
 ### Path utilities (`path-utils.ts`)
 
-Platform-agnostic path normalisation. All path comparisons in the codebase should go through `normalizePath`, `pathsEqual`, `normalizeAndSortPaths`, `displayPath`, and `resolveCommandPath`. `uriToNormalizedPath` converts `file://` URIs.
+Platform-agnostic path normalisation. All path comparisons in the codebase should go through `normalizePath`, `pathsEqual`, `normalizeAndSortPaths`, `displayPath`, `resolveCommandPath`, and `isWithinDirectory` (lexical containment of a descendant path; imported and used by the CLI linter adapter and by `displayPath` in `report-sidecar.ts`). Other containment checks — including the captured-checkout guards in `src/pr-gate/immutable-review-checkout.ts` — use their own local `contains` helper rather than `isWithinDirectory`. `uriToNormalizedPath` converts `file://` URIs.
 
 ### Report sidecar (`report-sidecar.ts`)
 
@@ -141,7 +148,7 @@ Import paths use `.js` extensions in source files (NodeNext module resolution co
 
 ## Biome configuration
 
-`/biome.json` — Biome 2.4.16. Formatter enabled, tab indent, LF line endings. Eight specific files use 2-space indent override:
+`/biome.json` — Biome 2.6.6. Formatter enabled, tab indent, LF line endings. Eight specific files use 2-space indent override:
 
 - `src/linter/adapters/cli.ts`
 - `src/pr-gate/gate-decision.ts`

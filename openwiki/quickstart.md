@@ -96,9 +96,9 @@ Default linter assignments: `.md` → markdownlint, `.ts/.tsx/.js/.jsx/.mjs/.cjs
 
 No separate config file. The PR gate uses built-in defaults defined in `src/pr-gate/pr-review-config.ts` and `src/pr-gate/index.ts`. The gate is **enabled by default** and gates `push` and `pr_create` actions.
 
-The reviewer bridge defaults to **host** (a read-only headless child Pi runs validation against the repo checkout, where deps live). Setting `PI_PR_REVIEW_BRIDGE=orchestrator` routes the review through a host-side orchestrate `verifier`/`pr-review` child instead; neither bridge runs in a container today.
+The reviewer bridge defaults to **host**: a headless child Pi runs read-only validation against a **captured, detached copy of the reviewed commit** (an owned temporary checkout with copied `node_modules`; the live worktree is not validation evidence). Setting `PI_PR_REVIEW_BRIDGE=orchestrator` routes the review through a host-side orchestrate `verifier`/`pr-review` child instead; neither bridge runs in a container today.
 
-PR reviewer config (`src/pr-gate/pr-review-config.ts`): model, `timeoutMs: 45 * 60_000` (45 minutes), `maxDiffLines: 4000`, `maxChangedLines: 5000`, and a read-only legacy/injected tool policy. The orchestrator bridge's verifier child prefers custom safe Git/validation tools, falls back to built-in read-only Git only, and records unavailable safe runners as NOT_RUN — package scripts never run on the host.
+PR reviewer config (`src/pr-gate/pr-review-config.ts`): model, `timeoutMs: 45 * 60_000` (45 minutes), `maxDiffLines: 4000`, `maxChangedLines: 5000`, and a read-only legacy/injected tool policy. The reviewer model is selected at review time from the ordered `profiles.reviewer` profile in `~/.pi/agent/model-fallbacks.json` (legacy `worker` profile supported), excluding the active session model and assistant models recorded in the session branch — no eligible model means CANNOT_REVIEW. The orchestrator bridge's verifier child prefers custom safe Git/validation tools, falls back to built-in read-only Git only, and records unavailable safe runners as NOT_RUN — package scripts never run on the host.
 
 ### LSP server config
 
@@ -106,14 +106,17 @@ LSP server mappings live in `~/.pi/lsp-config.yaml`. See `src/shared/lsp-server-
 
 ## Build and test
 
+Node **>=22.19.0** is required (`package.json` engines).
+
 ```bash
 npm run typecheck   # tsc --noEmit
 npm run lint        # biome check src test — lint/format gate
 npm run test        # vitest run
 npm run build       # tsc -p tsconfig.build.json → dist/
+npm run audit       # npm audit --audit-level=high — enforced in CI
 ```
 
-Formatting/linting is via Biome (config in `/biome.json`); the `npm run lint` script runs `biome check src test` — the same gate CI and `/pr-review` use.
+Formatting/linting is via Biome (config in `/biome.json`); the `npm run lint` script runs `biome check src test`, checking the whole `src`/`test` trees — the same scope CI checks. PR-review Biome validation is not this gate: review proposes `run_biome` over the existing changed supported JS/TS/JSON/JSONC files, scoped by the repository's own Biome `files.includes` (see [Biome scope in PR-review validation](review-biome-scope.md)). Required typechecking stays whole-project per discovered `tsconfig.json`.
 
 ## Documentation map
 

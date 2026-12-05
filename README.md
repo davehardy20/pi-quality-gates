@@ -148,7 +148,8 @@ for discovery. See [discovery limits](openwiki/pr-gate.md#test-execution-plan).
 
 For tests excluded by the default config, declare exact ownership in
 `.pi/vitest-routing.json`. Planning reads JSON only; it never evaluates configs
-or package scripts. Paths below are repository-relative:
+or package scripts. Each declaration must contain 1–128 routes. Paths below are
+repository-relative:
 
 ```json
 {
@@ -225,7 +226,8 @@ cannot come from repository policy. Mere `orchestrate` tool availability is not
 proof of execution control. Use the default host bridge meanwhile.
 
 The adapter must register the correlated request before dispatch, call
-`beforeAttempt()` before every child spawn/fallback/retry, use that returned
+`beforeAttempt(actualProviderAndModel)` before every child spawn/fallback/retry,
+meet the independent model-selection requirements below, use that returned
 remaining budget and supplied AbortSignal, reject unregistered requests, and
 synchronously revoke retries/terminate its owned child on `cancel()`. `dispose()`
 releases registration after completion/cancellation. The bridge owns the shared

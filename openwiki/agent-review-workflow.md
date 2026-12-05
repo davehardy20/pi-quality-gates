@@ -58,7 +58,7 @@ review evidence.
           │
           ▼
    6. Configured reviewer bridge runs (read-only; no host mutation):
-      host (default): headless child Pi runs validation against the checkout
+      host (default): headless child Pi runs validation against a captured checkout of the reviewed commit
       orchestrator (PI_PR_REVIEW_BRIDGE=orchestrator): host-side orchestrate verifier
           │
           ▼
