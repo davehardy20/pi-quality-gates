@@ -14,5 +14,5 @@
 		"break": null
 	},
 	"mutate": ["src/**/*.ts", "!src/**/*.d.ts"],
-	"ignorePatterns": ["dist", "coverage", "node_modules"]
+	"ignorePatterns": ["dist", "coverage", "node_modules", ".seeds/**", ".omo/**"]
 }

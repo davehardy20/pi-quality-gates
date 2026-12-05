@@ -303,3 +303,17 @@ npm run typecheck
 npm run test
 npm run build
 ```
+
+## Dependency compatibility
+
+Node.js 22.19 or newer is required. Development SDK packages are pinned to the
+already-supported Pi 1.7.0 API; this does not update the globally installed Pi
+runtime or widen the reviewer's admitted SDK versions.
+
+The dependency audit is a required CI check (`npm run audit`). Scoped npm
+overrides replace vulnerable pins in Pi/MCP (cross-spawn and Minimatch), Stryker
+(Minimatch), micromark's math renderer (KaTeX), and typed-rest-client (qs).
+The Stryker and math overrides cross their parent's declared dependency range;
+keep the mutation smoke and math rendering/escaping compatibility checks when
+changing them. Remove each override once its parent supplies a patched range.
+Existing Markdownlint characterization tests retain the linter output contract.
