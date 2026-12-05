@@ -5,10 +5,15 @@ Biome configuration excludes. Such a call can check zero files and exit with an
 error, making an otherwise valid review impossible to complete.
 
 `src/pr-gate/biome-validation-scope.ts` filters lint candidates before
-`test-execution.ts` creates a required `run_biome` call. It reports excluded paths
-as **not linted** in the plan. Exclusion does not remove files from the review
-diff, test calls or mandatory TypeScript project checks. Other applicable
-validation and human/model inspection still apply.
+`test-execution.ts` creates a required `run_biome` call. In PR review, Biome
+validation covers the **existing changed** supported files (`.js/.jsx/.mjs/
+.cjs/.ts/.tsx/.mts/.cts` plus `.json`/`.jsonc`) in the diff scope — scoped by
+the repository's own Biome `files.includes` configuration — unlike `npm run
+lint` and CI, which check the full `src`/`test` trees, and unlike the required
+`run_typecheck` calls, which stay whole-project per discovered `tsconfig.json`.
+It reports excluded paths as **not linted** in the plan. Exclusion does not
+remove files from the review diff, test calls or mandatory TypeScript project
+checks. Other applicable validation and human/model inspection still apply.
 
 For example, a preparatory PR containing only a pinned runtime manifest and
 lockfile does not implement or verify a working guest image. Review that slice

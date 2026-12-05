@@ -38,14 +38,14 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 | `stampPass(token)` | Store token — **only `reportStatus: "PASS"` stamps**; empty/whitespace shas rejected; silently no-ops otherwise |
 | `get(sha)` | Retrieve token |
 | `lastPassSha()` | Sha of the most recently stamped PASS token (falls back to the newest remaining token on `invalidate`); `null` when empty. Used by **incremental review** (`incrementalReview` toggle) to scope the next review to `lastPassSha..HEAD` |
-| `invalidate(sha)` | Remove token for sha (exists but unused in current codebase) |
+| `invalidate(sha)` | Remove token for sha. Called when a fresh review report arrives (`decidePushGate` invalidates the current HEAD token first so new evidence supersedes an earlier PASS) and by the coordinator on an explicit `baseRef` re-review kickoff, before dispatch runs |
 | `clear()` | Remove all tokens |
 | `size` | Count |
 
 **Token lifecycle:**
-1. **Created**: `decidePushGate` stamps a token when a `reviewReport` with `status === "PASS"` arrives. Alternatively, `stampPassFromReview` in `index.ts` stamps via `decidePushGate` with a minimal PASS stub.
+1. **Created**: source dispatch owns final authorization through `decidePushGate`, which stamps a token when a `reviewReport` with `status === "PASS"` arrives (full coverage, not truncated).
 2. **Checked**: `push-gate-hook` calls `decidePushGate` which checks `tokens.hasPass(headSha)`.
-3. **Invalidated**: Automatically when HEAD changes (new commit = new sha, old token doesn't match). No persistence — session reload clears all tokens (fail-safe default: re-review required).
+3. **Invalidated**: when a new review report arrives for the same sha (`decidePushGate` calls `tokens.invalidate(headSha)` before evaluating it — CRITICAL/ISSUES/CANNOT_REVIEW/PARTIAL outcomes can no longer be rescued by a previously stamped PASS), on an explicit base-ref re-review, and automatically when HEAD changes (new commit = new sha, old token doesn't match). No persistence — session reload clears all tokens (fail-safe default: re-review required).
 
 ## Gate decision logic
 
@@ -97,7 +97,7 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 3. Check `isLinterClean(ctx)` → block if linter reported findings.
 4. Run `runPrReview()`:
    - Resolve base ref (defaults: `origin/master` → `origin/main` → `master` → `main` → `HEAD~1`). When `incrementalReview` is on (default) and no explicit base ref was given, `resolveIncrementalBaseRef` scopes the review to `lastPassSha..HEAD` (PR-Agent incremental review); it falls back to the default full-range base when there is no PASS token yet, the last-PASS sha is the current HEAD, or the sha no longer resolves in the repo.
-   - List changed files via `git diff --name-only`.
+   - List changed files via `git diff --name-only` (`listChangedFilesSinceBase` in `src/shared/review-scope.ts`; all Git invocations use isolated argv arrays, never composed shell strings, and reject disallowed exit codes).
    - Load and apply `.gitignore` plus `.pi/reviewer.skip` filters to the review file scope; block if every changed file is excluded.
    - Count changed lines in the filtered scope → reject if it exceeds `maxChangedLines` (5000), before loading default global policy/model metadata.
    - Load trusted validation policy for the active canonical repository only. Unrelated overrides are syntax/budget checked without filesystem inspection.
@@ -136,11 +136,21 @@ not an OS sandbox.
 bridge** binds `reviewer.ts` to `reviewer-sdk-spawn.ts`, which starts the fixed
 `reviewer-sdk-worker.mjs` in a Node child against the trusted installed Pi 1.3.0
 or 1.7.0 SDK. These are exact allowed versions, not a minimum or wildcard;
-unknown revisions fail before credentials or SDK imports. The held startup-admission
-harness above remains unchanged. The reviewer uses explicit in-memory settings,
+unknown revisions fail before credentials or SDK imports. The development
+dependency in this repository pins 1.7.0 exactly, and Node's minimum is
+22.19.0. The held startup-admission
+harness above remains unchanged. The worker uses explicit in-memory settings,
 credentials and session storage, closed
-resources, four read-only inspection tools and seven mandatory safe Git/validation tools.
-Only the selected tool definitions and context redactor are retained; discovered
+resources, and constructs exactly four read-only inspection tools plus eight
+mandatory custom safe Git/validation tools. The configured legacy
+`CLOSED_REVIEWER_TOOLS` list in `reviewer-closed-session.ts` is a larger
+compatibility allowlist; the worker actually instantiates only the
+`sdk.createReadOnlyTools(cwd)` output validated as `read`, `grep`, `find`, `ls`
+and the eight `CLOSED_REVIEWER_SAFE_TOOLS` entries
+(`git_inspect_safe`, `run_biome`, `run_vitest`, `run_typecheck`, `run_pytest`,
+`run_cargo_test`, `run_node_test`, `run_ruff`) loaded from the trusted safe-tools
+extension; each must load exactly once or startup refuses. Only the selected
+tool definitions and context redactor are retained; discovered
 extensions, commands, hooks, skills and prompt templates are not loaded. No CLI
 startup or Apple container is involved. `PI_PR_REVIEW_BRIDGE=orchestrator`
 opts into the orchestrator verifier bridge, which dispatches a host-side
@@ -156,6 +166,51 @@ directories. Broken links, cycles and malformed paths fail safely. Secret
 redaction remains enabled; code inspection does not authorize execution,
 credential disclosure, mutation or publication. This is not an OS sandbox or
 protection against hostile concurrent writers.
+
+The eight safe Git/validation tools are wrapped by `createValidationRootGuard`
+(`reviewer-closed-session.ts`): their `cwd` argument is resolved and required to
+stay inside the captured checkout (validation and Git evidence belong to that
+checkout even though inspection tools may read external dependency/SDK source).
+
+### Captured (immutable) review checkout
+
+The default host bridge wraps `reviewer.ts` execution in
+`createImmutableReviewerExecution` (`src/pr-gate/immutable-review-checkout.ts`),
+outside the model retry loop, so the review runs against a detached copy of the
+captured commit rather than the live worktree:
+
+- `createImmutableReviewCheckout` requires an exact 40/64-hex commit SHA and
+  materializes `git worktree add --detach` into a private temporary root. Git
+  runs with an empty `core.hooksPath` (no checkout hooks execute),
+  `core.fsmonitor=false`, and repository-configured clean/smudge/process/required
+  filters disabled, so no repository-selected code runs on the host during
+  materialization. Unsupported filter configuration keys refuse.
+- Installed root/workspace `node_modules` are copied into the captured checkout
+  (never installed), bounded to 100,000 entries, depth 64, 64 MiB per file and
+  1 GiB total, under the review deadline. During dependency copying, entries
+  named `.git`, `.cache`, `.vite`, `.vite-temp`, `.vitest` and `.turbo` are skipped.
+  Workspace/package-manager symlinks are rewritten to point inside the captured
+  checkout; dependency symlinks resolving outside the source repository are
+  refused — external links need a repository-local installation.
+- Tracked symlinks must resolve inside the captured checkout (fail-closed).
+- Test-plan paths and JSON-embedded roots are remapped to the captured cwd; the
+  task gains an explicit instruction to review and validate the captured commit
+  only — the live checkout is not validation evidence. Required Vitest call
+  cwds are remapped with a containment check against the source repository.
+- After the attempt, `assertUnchanged()` re-verifies tracked-link containment,
+  the exact HEAD sha and a clean `git diff --no-ext-diff --no-textconv HEAD`.
+- Unconfirmed reviewer termination (PID present, termination not confirmed)
+  nulls the report, retains the checkout and never establishes PASS. Cleanup
+  failure also retains the directory and blocks PASS. Git operations are
+  deadline-guarded with timeouts.
+- This isolates the review from live-checkout edits made while the reviewer
+  runs; it is not an OS sandbox against the same user, and it is not a generic
+  copy/import sandbox: tracked files come from Git, installed dependency files
+  are copied (with the skips above), while ignored live build outputs and
+  dependency caches are excluded. The wrapper does not separately import ambient
+  user settings or auth stores; tracked repository files retain their contents.
+  Parent-selected auth goes to the reviewer over explicit private IPC,
+  as described under [Reviewer engine](#reviewer-engine).
 
 **Orchestrator bridge dispatch** (`PI_PR_REVIEW_BRIDGE=orchestrator`):
 - Creates a unique `PR_REVIEW_REQUEST_ID`.
@@ -210,9 +265,13 @@ Legacy direct child capture is also pre-close bounded: 1,048,576 characters per 
 
 ## Reviewer tool policy
 
-`src/pr-gate/pr-review-config.ts` defines review limits and uses the same fixed
-`CLOSED_REVIEWER_TOOLS` list as the SDK session: read, grep, find, ls,
-`git_inspect_safe`, and trusted validation runners including `run_ruff`. The
+`src/pr-gate/pr-review-config.ts` defines review limits and uses the fixed
+`CLOSED_REVIEWER_TOOLS` allowlist (read, grep, find, ls, the LSP/inspection
+tools, `git_inspect_safe`, the `run_*` validation runners including `run_ruff`,
+and other read-only helpers). This is the **configured/legacy** policy that
+guards dependency-injected reviewer execution; the SDK worker constructs only
+the four inspection plus eight safe tools described under
+[Reviewer engine](#reviewer-engine). The
 blocklist remains an independent startup check. No publication or general shell
 tool is granted.
 
@@ -224,7 +283,7 @@ Updating the active SafeTools checkout and reloading Pi requires owner approval;
 this source integration does not change global settings or grant tools.
 
 **`PR_REVIEW_CONFIG`** (source: `src/pr-gate/pr-review-config.ts`):
-- Model: **resolved at review time**, not hardcoded. `resolvePrReviewConfig()` (`resolveReviewerModelConfig`) reads the `worker` profile from `~/.pi/agent/model-fallbacks.json`; when that config is missing/malformed it falls back to the active parent-session model plus its scoped retry candidates (`ctx.model` + `ctx.scopedModels`, via `resolveRuntimeReviewConfig` / `resolveSessionFallbackModels`). Without either, Pi's own default selection is the fail-closed review attempt. The `PR_REVIEW_CONFIG.model` literal is `null` and is only a source placeholder.
+- Model: **selected at review time, not hardcoded.** `resolvePrReviewConfig()` (`resolveReviewerModelConfig`) reads the ordered `profiles.reviewer` profile from `~/.pi/agent/model-fallbacks.json` (legacy `worker` profile still supported when no `reviewer` profile exists). Candidates are then filtered through `selectIndependentReviewerModels` (`src/shared/reviewer-model-policy.ts`), which excludes the active session model and every assistant-model identity recorded in the current session branch — only host/session metadata supplies authors; task prose, user messages and repository files never declare author identity. Comparisons trim whitespace and ignore case; candidate order is preserved. With no usable profile, only distinct session-scoped fallback models are eligible. If no distinct eligible model remains, selection throws `CANNOT_REVIEW` — an implicit runtime default cannot grant PASS. When no author metadata is available at all, explicit candidates are allowed and the policy records `authorIdentity: "unknown"` (independence is not claimed as verified); author provenance covers the current session, not the complete Git authorship history. Dispatch logs the selected identity, author-identity kind and exclusion counts, never credentials. The policy is enforced at the enforcement sinks: `reviewer.ts` refuses to spawn a model outside the policy, `reviewer-sdk-spawn.ts` re-checks the resolved SDK registry identity, and the orchestrator bridge requires a deadline adapter declaring `modelSelectionProtocol: "reviewer-model-selection-v1"` (binding the registered ordered policy to selection and every retry via `beforeAttempt(actualModel)`) and refuses PASS when selection was not verified by the trusted runtime. The `PR_REVIEW_CONFIG.model` literal is `null` and is only a source placeholder.
 - `timeoutMs: 45 * 60_000` (45 minutes)
 - `maxDiffLines: 4000`, `maxChangedLines: 5000`
 - `maxReviewerPromptChars: 100_000` (optional; `0` or negative disables the guard). Fail-closed prompt budget: an over-budget rendered task prompt never spawns the reviewer child — dispatch surfaces a blocked prompt-budget scope-reduction message instead. Evidence is never auto-trimmed to fit (a PASS must be based on the full diff).
@@ -255,6 +314,8 @@ forbidden tool appears in `PR_REVIEW_CONFIG.tools`.
 
 **TypeScript framework detection** (`detectTypeScriptTestFramework`): picks `run_vitest` when Vitest is a declared dep/devDep, else `run_node_test` when `scripts.test` runs `node --test`; defaults to Vitest. Explicit owning-package runner settings take precedence over root settings. Metadata-only packages use the root runner, loader, cwd and repository-relative paths, preserving root-owned cross-workspace test suites. Explicit package runners never inherit root loaders; `tsx` inference stays within the selected runner's manifest, including JS-only tests with explicit imports.
 
+**Node runtime detection** (`detectNodeTestLoader`): when the selected runner's test script contains `--import` or a `--loader`/`--experimental-loader` flag, the script is parsed with bounded **literal argv tokenization only** (`literalNodeScriptTokens`, max 16,384 characters; shell grammar such as `$`, backticks, `;&|<>()#~`, line continuations and unterminated quotes refuses). The command token must have the literal basename `node`/`node.exe`; `--loader` runtimes refuse with a request to use an explicit `--import` runtime; exactly one literal `--import` specifier is required (multiple, missing, option-like or glob/metacharacter specifiers refuse). The loader is then preserved on every `run_node_test` call as `--import <specifier>`. Nothing is ever evaluated — scripts are read as text only.
+
 **Workspace discovery** (`workspace-validation.ts`): statically reads `package.json` workspace arrays/`packages` objects and pnpm YAML package lists (pnpm lists take precedence). Supports literal paths, simple globs including `**`, and `!` exclusions. Executable config and repository package scripts are never evaluated. Explicit package test calls carry canonical package `cwd` plus package-relative `paths`; trusted timeout overrides remain keyed by the original repository-relative path. Root test calls and lint paths remain repository-relative.
 
 Every discovered root/workspace `tsconfig.json` gets a required `run_typecheck` call; workspace configurations use the runner's repository-relative `project` argument. Unchanged package projects remain included. If no project exists, the root typecheck remains mandatory; a changed TS file without an owning workspace project and without a root project also retains that failing root check. Unrelated workspace checks cannot replace missing coverage.
@@ -265,11 +326,13 @@ Discovery accepts contained file symlinks without traversing them; metadata cons
 
 | Ecosystem | Commands | Scope |
 |---|---|---|
-| TypeScript (vitest) | `run_vitest <test-files>` → `run_typecheck` → `run_biome src test` | Targeted first |
-| TypeScript (`node --test`) | `run_node_test <test-files>` → `run_typecheck` → `run_biome src test` | Targeted first |
+| TypeScript (vitest) | `run_vitest <test-files>` → `run_typecheck` (per project) → `run_biome <changed supported files>` | Targeted first |
+| TypeScript (`node --test`) | `run_node_test <test-files>` → `run_typecheck` (per project) → `run_biome <changed supported files>` | Targeted first |
 | Python | `run_pytest <test-files>` → broad `run_pytest` → `run_ruff <changed-python-files>` | Targeted tests plus required lint |
 | Rust | `run_cargo_test` | All |
 | Go | No runner commands, discovery only | — |
+
+Python targeted entries are selected by **basename pattern**: a changed file qualifies only when its POSIX basename matches `test_*.py` or `*_test.py` (directory membership alone does not qualify a file, and changed helpers/sources outside that pattern are excluded from the targeted list). JS/TS uses `isJavaScriptTestEntry` with its selected framework instead (Vitest/Node test/spec basenames, plus Node's `test`/`test-*`/`*_test` names for `node --test`); every other ecosystem uses the shared `isTestFile` filename heuristic. Because this selection is conservative, the plan's broad discovery call and reviewer inspection still cover non-matching entries.
 
 Every ecosystem, including mixed-language and otherwise unknown projects, also
 requires `run_ruff` for filtered changed existing `.py`/`.pyi` files. Paths are
@@ -305,8 +368,9 @@ host completion guard described below.
 This is untrusted ownership metadata, not permission to relax required checks,
 run scripts or activate guests. Unknown keys (including `env`), malformed JSON,
 duplicate JSON keys, unsupported versions, missing files and unsafe paths block
-review. Bounds: 64 KiB JSON, 128 routes, 2,048 total exact test files and 512
-characters per path. No globs, absolute paths, traversal, backslashes, controls,
+review. Bounds: 64 KiB JSON, **1–128 routes** (a non-empty array of at most 128
+route objects), 2,048 total exact test files and 512 characters per path. No
+globs, absolute paths, traversal, backslashes, controls,
 option-like components or external symlink targets. Test aliases (including
 hardlinks) cannot acquire multiple owners. The descriptor read is bounded and
 checked for concurrent changes. Config contents are never read or evaluated by
@@ -463,9 +527,10 @@ and the push/pr_create gate remains fail-closed until the exact HEAD has a PASS 
 
 ## Review scope and diff
 
-`src/shared/review-scope.ts` — shared diff gathering and file filtering:
+`src/shared/review-scope.ts` — shared diff gathering and file filtering. All Git commands run through a single `runGit` helper with **isolated argv arrays** (no shell string composition, no shell quoting of file names); base refs are first resolved to a full commit sha, and expected exit codes are declared per command so failures stay explicit:
 
-- `gatherDiff(files, cwd, maxLines, baseRef?, filterOptions?, structured?)` — generates `git diff`, handles untracked files via `git diff --no-index /dev/null`, and returns a `DiffCapResult { text, truncated, omittedLines }`. It **caps the RAW diff before** `toStructuredHunks` (so the cap is meaningful in raw-line terms and no hunk block is cut mid-transform); the truncation notice is appended after structuring. When `structured` is true, rewrites the diff into deterministic `__new hunk__` / `__old hunk__` blocks (PR-Agent labelled-hunk format) via `toStructuredHunks`. The `truncated`/`omittedLines` signal threads to `ReviewReport.diffCoverage` and drives the PARTIAL verdict.
+- `gatherDiff(files, cwd, maxLines, baseRef?, filterOptions?, structured?)` — generates `git diff --no-ext-diff --no-textconv <resolved-base>..HEAD -- <files>`, handles untracked files via `git diff --no-index /dev/null`, and returns a `DiffCapResult { text, truncated, omittedLines }`. It **caps the RAW diff before** `toStructuredHunks` (so the cap is meaningful in raw-line terms and no hunk block is cut mid-transform); the truncation notice is appended after structuring. When `structured` is true, rewrites the diff into deterministic `__new hunk__` / `__old hunk__` blocks (PR-Agent labelled-hunk format) via `toStructuredHunks`. The `truncated`/`omittedLines` signal threads to `ReviewReport.diffCoverage` and drives the PARTIAL verdict.
+- `listChangedFilesSinceBase(cwd, baseRef)` — `git diff --name-only` used by dispatch for the changed-file scope.
 - `toStructuredHunks(diff)` — pure, deterministic transform: per hunk it emits a `__new hunk__` block (added + context lines) and an `__old hunk__` block (removed + context lines), file headers verbatim. Improves reviewer grounding; on by default, controlled via `ReviewConfig.useStructuredHunks`.
 - `countDiffLinesFast(files, cwd, baseRef?)` — uses `git diff --numstat` for cheap counting.
 - `filterGitignoredFiles(files, cwd)` — uses `git check-ignore --stdin -z`.
@@ -564,7 +629,7 @@ return even when the HEAD already has a token.
 | Gate decision logic | `src/pr-gate/gate-decision.ts` → `decidePushGate` | Must maintain fail-closed invariants |
 | PASS token behaviour | `src/pr-gate/pass-token-store.ts` | Only "PASS" stamps; no persistence |
 | Reviewer tool allowlist | `src/pr-gate/pr-review-config.ts` → `PR_REVIEW_CONFIG` | Run `assertPrReviewerToolPolicy()` |
-| Reviewer model resolution | `src/pr-gate/pr-review-config.ts` → `resolveReviewerModelConfig` / `resolvePrReviewConfig`; dispatch wiring in `src/pr-gate/pr-review-dispatch.ts` → `resolveRuntimeReviewConfig` / `resolveSessionFallbackModels` | Model read from `~/.pi/agent/model-fallbacks.json` `worker` profile, else active session model; source literal stays `null` |
+| Reviewer model resolution | `src/pr-gate/pr-review-config.ts` → `resolveReviewerModelConfig` (imports `selectIndependentReviewerModels` from `src/shared/reviewer-model-policy.ts`); dispatch wiring in `src/pr-gate/pr-review-dispatch.ts` → `resolveRuntimeReviewConfig` (collects session + assistant-author identities) | Ordered `profiles.reviewer` (legacy `worker`) candidates minus trusted session authors; no eligible model → CANNOT_REVIEW; source literal stays `null` |
 | Reviewer timeout/diff limits | `src/pr-gate/pr-review-config.ts` | Affects child Pi spawn and cost |
 | Reviewer bridge (host vs orchestrator) | `src/pr-gate/index.ts` → `resolveReviewerBridgeMode` / `PI_PR_REVIEW_BRIDGE` | Host default; orchestrator = host-side verifier child, no container |
 | Child Pi spawn args | `src/pr-gate/reviewer.ts` → `buildReviewerPiArgs` | Tool list must match policy |
@@ -586,7 +651,7 @@ return even when the HEAD already has a token.
 6. PASS requires completed proposed validation, or explicit `NOT_APPLICABLE` for a parent-confirmed zero-call plan. Missing/failed/incomplete tests → `CANNOT_REVIEW`.
 7. A truncated diff never yields a full PASS. When `ReviewReport.diffCoverage.truncated` is true (the text-diff path capped the diff below `maxDiffLines`), a PASS report is an effective **PARTIAL**: `decidePushGate` blocks (no token stamp) and `autoPassOnNitOnly` cannot auto-stamp even for an all-NIT report with a test PASS. CRITICAL escalation still takes precedence. The direct-inspection path (orchestrator bridge) reviews the full `baseRef..HEAD` diff, so it carries no truncation (full coverage; `diffCoverage` absent).
 8. Tokens are sha-scoped, not branch-scoped.
-9. No persistence — session reload clears all tokens.
+9. No persistence — session reload clears all tokens. A fresh review report for the same sha and an explicit base-ref re-review kickoff both revoke a previously stamped PASS token before it can be reused.
 10. Auto-review sticky guard: once attempted, same HEAD not auto-attempted again.
 11. Legacy/injected reviewer execution has no bash; the orchestrator bridge's verifier child may use built-in read-only Git only. When a safe validation runner is unavailable, that validation is recorded as NOT_RUN; package scripts from the reviewed checkout never run on the host. Neither path permits host mutation or publishing.
 12. `/pr-review` and `pr_review` share one coordinator, one in-progress guard, one dispatch instance, and one exact-HEAD token store — no duplicate review or stamping path.
@@ -626,10 +691,12 @@ return even when the HEAD already has a token.
 | `src/pr-gate/pass-token-store.ts` | In-memory PASS token store |
 | `src/pr-gate/pr-review-dispatch.ts` | Review orchestration |
 | `src/pr-gate/reviewer.ts` | Bounded child supervision and report parsing delegation |
+| `src/pr-gate/immutable-review-checkout.ts` | Captured detached HEAD checkout, dependency copy, integrity recheck and cleanup |
 | `src/pr-gate/reviewer-sdk-spawn.ts` | Trusted SDK/tool selection, credential IPC and private worker bootstrap |
 | `src/pr-gate/reviewer-sdk-worker.mjs` | Explicit SDK runtime, closed tools/resources, completed-answer checks and redacted diagnostics |
 | `src/pr-gate/reviewer-closed-session.ts` | Injectable session construction, closed resource loader and disposal |
 | `src/shared/review-report.ts` | Shared `parseReviewReport` — turns reviewer text output into a `ReviewReport` |
+| `src/shared/reviewer-model-policy.ts` | Independent reviewer model selection: canonical identities, author exclusions, eligibility |
 | `src/pr-gate/pr-review-config.ts` | Reviewer tool policy, review limits, and runtime model resolution |
 | `src/pr-gate/auto-review-trigger.ts` | Linter-clean → auto-review bridge |
 | `src/pr-gate/reviewer-skip.ts` | `.pi/reviewer.skip` parser |
