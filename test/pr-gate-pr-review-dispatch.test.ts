@@ -31,6 +31,7 @@ import {
 	createDispatchFixture as createPrReviewDispatch,
 	DISPATCH_HEAD_SHA,
 } from "./dispatch-fixtures.js";
+import { runtimeResultFixture } from "./runtime-receipt-fixtures.js";
 
 const FIXTURE_CWD = fs.realpathSync(
 	fs.mkdtempSync(path.join(os.tmpdir(), "qg-review-dispatch-fixture-")),
@@ -206,6 +207,53 @@ function createInput(
 }
 
 describe("pr-review dispatch", () => {
+	it.each(["missing", "oversized", "malformed"])(
+		"does not change PASS authorization for %s diagnostic observations",
+		async (kind) => {
+			const result: ReviewerResult = runtimeResultFixture();
+			if (kind === "missing") delete result.startupIdentity;
+			else if (result.startupIdentity) {
+				if (kind === "oversized")
+					result.startupIdentity.sdkRoot = "x".repeat(20_000);
+				else Object.assign(result.startupIdentity, { tools: null });
+			}
+			const dispatch = createPrReviewDispatch({
+				...createTestDeps(makePassReport()),
+				reviewerExecution: createFixtureReviewerExecution(async () => result),
+			});
+			const outcome = await dispatch.dispatch(createInput(createMockPi()));
+			expect(outcome.stamped).toBe(true);
+			expect(outcome.runtimeReceipt).toBeUndefined();
+		},
+	);
+	it("preserves observed SDK runtime evidence bound to the actual reviewed scope", async () => {
+		const result = runtimeResultFixture();
+		const dispatch = createPrReviewDispatch({
+			...createTestDeps(makePassReport()),
+			reviewerExecution: createFixtureReviewerExecution(async () => result),
+		});
+		const outcome = await dispatch.dispatch(
+			createInput(createMockPi(), { baseRef: "explicit-review-base" }),
+		);
+		expect(outcome.stamped).toBe(true);
+		expect(outcome.runtimeReceipt).toMatchObject({
+			headSha: HEAD_SHA,
+			baseRef: "explicit-review-base",
+			startup: {
+				sdkVersion: "1.7.0",
+				model: { provider: "fixture", id: "resolved-fallback" },
+			},
+			lifecycle: {
+				exitCode: 0,
+				timedOut: false,
+				terminationConfirmed: true,
+				reportReceived: true,
+			},
+		});
+		expect(JSON.stringify(outcome.runtimeReceipt)).not.toContain(
+			"private fixture",
+		);
+	});
 	it.each([
 		"issues",
 		"critical",

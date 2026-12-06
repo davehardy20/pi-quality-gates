@@ -4,6 +4,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import prGateExtension from "../src/pr-gate/index.js";
+import { createReviewerRuntimeReceipt } from "../src/pr-gate/reviewer-runtime-receipt.js";
+import { runtimeResultFixture } from "./runtime-receipt-fixtures.js";
 
 interface RegisteredCommand {
 	description: string;
@@ -85,6 +87,48 @@ function createMockContext(
 }
 
 describe("pr-gate command registration", () => {
+	it("retains bounded runtime evidence in completion and status without another review", async () => {
+		const { pi, commands, messages } = createMockPi();
+		const runtimeReceipt = createReviewerRuntimeReceipt(
+			runtimeResultFixture(),
+			"a".repeat(40),
+			"base",
+		);
+		const dispatch = vi.fn(async () => ({
+			report: runtimeResultFixture().report,
+			stamped: true,
+			escalated: false,
+			blocked: false,
+			message: "fixture PASS",
+			runtimeReceipt,
+		}));
+		prGateExtension(pi, {
+			createPrReviewDispatch: () => ({ dispatch }),
+			resolveHeadSha: () => "a".repeat(40),
+		});
+		const ctx = createMockContext(undefined, [
+			{
+				type: "custom_message",
+				customType: "post-turn-linter-status",
+				details: { status: "clean" },
+			},
+		]);
+		await commands.get("pr-review")?.handler("base", ctx);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(
+			messages.find((m) => m.customType === "pr-review-pass")?.details
+				?.runtimeReceipt,
+		).toEqual(runtimeReceipt);
+		await commands.get("pr-review-status")?.handler("", ctx);
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(messages.at(-1)?.details?.runtimeReceipt).toEqual(runtimeReceipt);
+		expect(messages.at(-1)?.content).toContain("resolved-fallback");
+		expect(messages.at(-1)?.content).toContain("not attestation");
+		const rerun = commands.get("pr-review")?.handler("base", ctx);
+		const status = commands.get("pr-review-status")?.handler("", ctx);
+		expect(messages.at(-1)?.details?.runtimeReceipt).toBeNull();
+		await Promise.all([rerun, status]);
+	});
 	it("registers /pr-review-status as a real status command", async () => {
 		const { pi, commands, messages } = createMockPi();
 		prGateExtension(pi);

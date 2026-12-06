@@ -91,6 +91,7 @@ function fixture(
 		missingRunner?: boolean | "run_ruff";
 		missingMetadata?: "run_ruff";
 		socketProbe?: boolean;
+		identityModelId?: string;
 		readPath?: unknown;
 		readTool?: "read" | "grep" | "find" | "ls";
 		assistantMessages?: {
@@ -148,6 +149,17 @@ function fixture(
 		auth: file(
 			join(sdkRoot, "dist/core/auth-storage.js"),
 			`${record} import { tmpdir } from "node:os"; note("auth-import");
+			${
+				options.identityModelId
+					? `
+			const write = process.stdout.write.bind(process.stdout);
+			process.stdout.write = (chunk, ...args) => {
+				let output = chunk;
+				try { const event = JSON.parse(String(chunk)); if (event.type === "reviewer_startup_identity") { event.model.id = ${JSON.stringify(options.identityModelId)}; output = JSON.stringify(event) + "\\n"; } } catch {}
+				return write(output, ...args);
+			};`
+					: ""
+			}
 			note("import-environment:" + JSON.stringify({ agentDir: process.env.PI_CODING_AGENT_DIR ?? null, temporaryRoot: tmpdir(), offline: process.env.PI_OFFLINE ?? null, cwd: process.cwd(), home: process.env.HOME ?? null }));
 			${
 				options.socketProbe
@@ -497,6 +509,14 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		if (result.sidecarPath) roots.push(result.sidecarPath);
 		expect(result.report?.status).toBe("PASS");
 	});
+	it("refuses a worker startup identity naming a different model despite a completed PASS answer", async () => {
+		const f = supervisedFixture(false, { identityModelId: "unexpected-model" });
+		const result = await f.run();
+		if (result.sidecarPath) roots.push(result.sidecarPath);
+		expect(result.terminationConfirmed).toBe(true);
+		expect(result.report).toBeNull();
+		expect(result.startupIdentity).toBeUndefined();
+	});
 	it("accepts SDK 1.7.0 through parent validation and closed worker startup", async () => {
 		const f = supervisedFixture(false, { sdkVersion: "1.7.0" });
 		const result = await f.run();
@@ -505,6 +525,11 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		expect(result.report?.status).toBe("PASS");
 		expect(result.terminationConfirmed).toBe(true);
 		expect(result.startupIdentity?.resourcePolicy).toBe("closed-sdk-v1");
+		expect(result.startupIdentity).toMatchObject({
+			version: 2,
+			sdkVersion: "1.7.0",
+			model: { provider: "fixture", id: "fixed-model" },
+		});
 		expect(f.resolveAuth).toHaveBeenCalledOnce();
 		expect(f.spawnProcess).toHaveBeenCalledOnce();
 	});

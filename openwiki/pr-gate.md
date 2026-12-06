@@ -245,6 +245,19 @@ failures retain diagnostics, and unconfirmed closure retains the PID/root.
 Worker diagnostics retain bounded error causes after credential redaction, before
 truncation. No stack, prompt, auth store or environment dump is logged.
 
+Successful host SDK reviews also retain a diagnostic runtime receipt in the
+completion message details and `/pr-review-status`. Startup protocol v2 binds
+the worker-observed provider/model and exact SDK version to the parent's resolved
+registry selection, alongside SDK/Node/tool source hashes and the twelve loaded
+tools. The parent adds the reviewed HEAD, effective base ref, exit status,
+timeout and confirmed-close observations. The allowlisted receipt is capped at
+16 KiB and excludes credentials, headers, prompts and raw child output. Missing
+or oversized observations remain unavailable; they do not change PASS policy.
+The latest receipt clears when a new review starts or the extension reloads.
+These are process/file observations, not loaded-image or provider attestation,
+startup admission, or an authorization token. Older successful runs cannot be
+retroactively supplied with observations they did not retain.
+
 The default host bridge still materializes a capped diff (`maxDiffLines` = 4000)
 and passes it to the child;
 the orchestrator bridge sets `inspectRepositoryDirectly` and skips parent diff

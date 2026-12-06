@@ -472,10 +472,12 @@ async function run(request) {
 	// Observed file identity, not OS/native loaded-byte attestation or a grant.
 	emit({
 		type: "reviewer_startup_identity",
-		version: 1,
+		version: 2,
 		correlationId: request.correlationId,
 		mode,
 		sdkRoot,
+		sdkVersion: metadata.version,
+		model: { provider: model.provider, id: model.id },
 		hashes: request.hashes,
 		nodeSha256: request.nodeSha256,
 		toolSource: toolPath,

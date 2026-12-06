@@ -46,6 +46,7 @@ import {
 	type ReviewKickoffResult,
 } from "./review-coordinator.js";
 import { createReviewerExecution, type ReviewerExecution } from "./reviewer.js";
+import type { ReviewerRuntimeReceipt } from "./reviewer-runtime-receipt.js";
 import { createSdkReviewerLauncher } from "./reviewer-sdk-spawn.js";
 
 export interface PrGateConfig {
@@ -86,6 +87,8 @@ export function resolveHeadSha(cwd: string): string {
 }
 
 export interface PrGateState {
+	/** Latest completed SDK PASS observation; cleared on review start/reload. */
+	lastRuntimeReceipt?: ReviewerRuntimeReceipt;
 	tokens: PassTokenStore;
 	config: PrGateConfig;
 }
@@ -151,6 +154,12 @@ function sendPrReviewStatus(
 			`Total PASS tokens: ${state.tokens.size}`,
 			...pendingLines,
 			...diagnosticLines,
+			...(state.lastRuntimeReceipt
+				? [
+						"Last SDK runtime receipt (diagnostic only; not attestation):",
+						JSON.stringify(state.lastRuntimeReceipt),
+					]
+				: []),
 			state.config.enabled
 				? "Run /pr-review to request a PASS token for the current HEAD."
 				: "Reviews are not required while the gate is disabled.",
@@ -163,6 +172,7 @@ function sendPrReviewStatus(
 			tokenCount: state.tokens.size,
 			pendingRequests: status?.pending ?? [],
 			lastDiagnostic: status?.lastDiagnostic ?? null,
+			runtimeReceipt: state.lastRuntimeReceipt ?? null,
 		},
 	});
 }

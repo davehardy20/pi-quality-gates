@@ -42,6 +42,10 @@ import {
 	reviewDeadlineExceeded,
 } from "./reviewer.js";
 import {
+	createReviewerRuntimeReceipt,
+	type ReviewerRuntimeReceipt,
+} from "./reviewer-runtime-receipt.js";
+import {
 	DEFAULT_EXTRA_INSTRUCTIONS_PATH,
 	loadExtraInstructions,
 	loadSkipFilter,
@@ -244,6 +248,8 @@ export interface PrReviewDispatchInput {
 }
 
 export interface PrReviewDispatchResult {
+	/** Bounded host observations; never consulted by PASS authorization. */
+	runtimeReceipt?: ReviewerRuntimeReceipt;
 	report: ReviewReport | null;
 	stamped: boolean;
 	escalated: boolean;
@@ -755,6 +761,11 @@ export function createPrReviewDispatch(
 		return {
 			...result,
 			report: result.timedOut ? null : result.report,
+			runtimeReceipt: createReviewerRuntimeReceipt(
+				result,
+				reviewedHeadSha,
+				baseRef,
+			),
 			requiredTestCommandCount: plan.runnerCommands.length,
 			reviewDeadline: deadline,
 		};
@@ -994,6 +1005,7 @@ export function createPrReviewDispatch(
 				return {
 					report,
 					stamped: decision.verdict === "allow",
+					runtimeReceipt: childOutput.runtimeReceipt,
 					escalated: false,
 					blocked: false,
 					message: `✅ **PR review PASS** for HEAD ${headSha} (${report.confidence} confidence). Push is now allowed.\n\n${formatReportForDisplay(report)}`,
@@ -1030,6 +1042,7 @@ export function createPrReviewDispatch(
 					return {
 						report,
 						stamped: true,
+						runtimeReceipt: childOutput.runtimeReceipt,
 						escalated: false,
 						blocked: false,
 						message: `✅ **PR review auto-PASS** for HEAD ${headSha}: only NIT-level findings (autoPassOnNitOnly enabled). Push is now allowed.\n\n${formatReportForDisplay(report)}`,
