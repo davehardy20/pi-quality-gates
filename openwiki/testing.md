@@ -50,7 +50,7 @@ This is a deliberate architectural choice — modules expose `__test__` namespac
 ## Conventions
 
 | Convention | Details |
-|---|---|
+| --- | --- |
 | **File naming** | `<topic>.test.ts` — flat in `/test/`, no subdirectories |
 | **Suite naming** | `describe("<module-name>: <function>")` or `describe("<feature name>")` |
 | **Test naming** | `it("<imperative or declarative statement>")` — behaviour-focused |
@@ -74,7 +74,7 @@ Files with 2-space indent (biome.json override):
 `test/vitest-package-contract.test.ts` checks exact paired Vitest/coverage pins, every resolved Vitest/coverage/mocker copy, and removal of Tinypool after the Vitest 4 pool migration. Review this contract alongside the dependency graph when upgrading again. `test/vitest-discovery.test.ts` exercises real discovery without importing fixtures: legitimate tests remain visible while archived Seeds tests, dependencies and built output stay excluded. Temporary roots are canonicalized before discovery so macOS symlink aliases do not change path comparisons.
 
 | File | Type | Coverage |
-|---|---|---|
+| --- | --- | --- |
 | `test/index.test.ts` | Unit + integration | Post-turn linter file detection, arg tokenization, JSONC config parsing, markdownlint formatting, summary-first message building, sidecar write/recover, built-in ignored file filtering, path utilities, reviewer helpers (`buildReviewerPiArgs`, `parseReviewReport`, `capDiff`, `extractOriginalTask`), reviewer-skip logic. Uses `__test__` export from `src/linter/index.js`. |
 | `test/linter-cli-adapter.test.ts` | Unit | CLI adapter working-directory resolution and `gofmt` finding normalization. Creates temp dirs with `mkdtempSync`. Uses `__test__` from `src/linter/adapters/cli.js`. |
 | `test/linter-go-adapter.test.ts` | Unit | Default `.go` routing and Go adapter composition of `gofmt -l` with module-scoped `go vet ./...`, including merged findings and tool errors. |
@@ -89,7 +89,7 @@ Files with 2-space indent (biome.json override):
 ### PR gate tests
 
 | File | Type | Coverage |
-|---|---|---|
+| --- | --- | --- |
 | `test/pr-gate-gate-decision.test.ts` | Unit | Push gate verdicts: allow/block/escalate/noop. Exhaustive `decidePushGate` testing with factory `makeReport(overrides)`. Security escalation: only CRITICAL + security triggers; CRITICAL + correctness goes to fix loop. |
 | `test/pr-gate-push-gate-hook.test.ts` | Unit/integration | `tool_call` interceptor: registration, non-gated pass-through, push/pr_create gating, stale sha, fail-safe (throwing/empty HEAD), disable config, action allowlist, observation vs stamping separation. |
 | `test/pr-gate-integration.test.ts` | Integration | End-to-end push gate cycle: block → review PASS → token stamped → allow → new commit → block again. Fix-loop and escalation scenarios. Uses real `decidePushGate` + `createPassTokenStore` + `registerPushGateHook`. Does NOT spawn a real reviewer child. |
@@ -192,7 +192,7 @@ When locking behaviour before refactoring, add a file-level comment documenting 
 ## Integration vs unit split
 
 | Integration (real I/O or real engines) | Unit (pure logic / mocked deps) |
-|---|---|
+| --- | --- |
 | `linter-pipeline.test.ts` | `index.test.ts` (partial) |
 | `markdownlint-characterization.test.ts` | `pr-gate-gate-decision.test.ts` |
 | `sidecar.test.ts` | `pr-gate-pass-token-store.test.ts` |
