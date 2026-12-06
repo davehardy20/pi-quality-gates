@@ -13,14 +13,17 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
+import { type FileHandle, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	accountDependencyCopyBytes,
+	copyDependencyFile,
 	createImmutableReviewCheckout,
 	createImmutableReviewerExecution,
 } from "../src/pr-gate/immutable-review-checkout.js";
@@ -137,7 +140,243 @@ describe("dependency copy byte accounting", () => {
 	);
 });
 
+describe("bounded dependency file writes", () => {
+	it("stops in-flight growth before writing beyond the per-file cap", async () => {
+		const f = fixture();
+		const source = join(f.root, "growing");
+		const destination = join(f.root, "copy");
+		writeFileSync(source, "x");
+		const cap = 128 * 1024 * 1024;
+		let grew = false;
+		let peak = 0;
+		await expect(
+			copyDependencyFile(
+				source,
+				destination,
+				0,
+				() => {},
+				async (file, buffer, length) => {
+					peak = Math.max(peak, statSync(destination).size);
+					const { bytesRead } = await file.read(buffer, 0, length, null);
+					if (!grew) {
+						const fd = openSync(source, "r+");
+						try {
+							ftruncateSync(fd, cap + 1);
+						} finally {
+							closeSync(fd);
+						}
+						grew = true;
+					}
+					return bytesRead;
+				},
+			),
+		).rejects.toThrow("per-file byte limit");
+		expect(grew).toBe(true);
+		expect(peak).toBeLessThanOrEqual(cap);
+		expect(statSync(destination).size).toBeGreaterThan(0);
+		expect(statSync(destination).size).toBeLessThanOrEqual(cap);
+		expect(statSync(destination).mode & 0o777).toBe(0o600);
+	});
+
+	it("stops in-flight growth before writing beyond the shared aggregate allowance", async () => {
+		const f = fixture();
+		const source = join(f.root, "growing");
+		const destination = join(f.root, "copy");
+		writeFileSync(source, "x");
+		let grew = false;
+		await expect(
+			copyDependencyFile(
+				source,
+				destination,
+				1024 * 1024 * 1024 - 2,
+				() => {},
+				async (file, buffer, length) => {
+					const { bytesRead } = await file.read(buffer, 0, length, null);
+					if (!grew) {
+						writeFileSync(source, "yz", { flag: "a" });
+						grew = true;
+					}
+					return bytesRead;
+				},
+			),
+		).rejects.toThrow("total byte limit");
+		expect(grew).toBe(true);
+		expect(statSync(destination).size).toBeLessThanOrEqual(2);
+	});
+
+	it("accounts actual bytes when growth stays within both limits", async () => {
+		const f = fixture();
+		const source = join(f.root, "growing");
+		const destination = join(f.root, "copy");
+		writeFileSync(source, "x");
+		let grew = false;
+		const total = await copyDependencyFile(
+			source,
+			destination,
+			17,
+			() => {},
+			async (file, buffer, length) => {
+				const { bytesRead } = await file.read(buffer, 0, length, null);
+				if (!grew) {
+					writeFileSync(source, "yz", { flag: "a" });
+					grew = true;
+				}
+				return bytesRead;
+			},
+		);
+		expect(total).toBe(20);
+		expect(readFileSync(destination, "utf8")).toBe("xyz");
+	});
+
+	it.each(["", "xy"])(
+		"accepts EOF exactly at the aggregate boundary for %j",
+		async (contents) => {
+			const f = fixture();
+			const source = join(f.root, "source");
+			const destination = join(f.root, "copy");
+			writeFileSync(source, contents);
+			const cap = 1024 * 1024 * 1024;
+			expect(
+				await copyDependencyFile(
+					source,
+					destination,
+					cap - contents.length,
+					() => {},
+				),
+			).toBe(cap);
+			expect(readFileSync(destination, "utf8")).toBe(contents);
+		},
+	);
+
+	it("accepts EOF exactly at the per-file boundary", async () => {
+		const f = fixture();
+		const source = join(f.root, "source");
+		const destination = join(f.root, "copy");
+		const cap = 128 * 1024 * 1024;
+		sparseDependency(source, cap);
+		expect(await copyDependencyFile(source, destination, 0, () => {})).toBe(
+			cap,
+		);
+		expect(statSync(destination).size).toBe(cap);
+		expect(statSync(destination).mode & 0o777).toBe(0o751);
+	});
+});
+
 describe("captured review checkout", () => {
+	it.each(["abort", "deadline"])(
+		"closes an in-flight source and cleans registration after %s",
+		async (reason) => {
+			const f = fixture();
+			const source = join(f.cwd, "node_modules/file");
+			mkdirSync(dirname(source), { recursive: true });
+			writeFileSync(source, "dependency");
+			const controller = new AbortController();
+			let now = 0;
+			let handle: FileHandle | undefined;
+			let captured = "";
+			await expect(
+				createImmutableReviewCheckout(
+					f.cwd,
+					f.sha,
+					createReviewDeadline(60_000, () => now),
+					controller.signal,
+					{
+						readDependencyChunk: async (file, buffer, length) => {
+							handle = file;
+							captured =
+								f
+									.git("worktree", "list", "--porcelain")
+									.split("\n")
+									.filter((line) => line.startsWith("worktree "))
+									.map((line) => line.slice(9))
+									.find((path) => path !== f.cwd) ?? "";
+							const { bytesRead } = await file.read(buffer, 0, length, null);
+							if (reason === "abort") controller.abort();
+							else now = 60_000;
+							return bytesRead;
+						},
+					},
+				),
+			).rejects.toThrow("cancelled or timed out");
+			expect(handle?.fd).toBe(-1);
+			expect(captured).not.toBe("");
+			expect(existsSync(captured)).toBe(false);
+			expect(existsSync(dirname(captured))).toBe(false);
+			expect(
+				f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
+			).toHaveLength(1);
+		},
+	);
+
+	it("refuses a regular dependency replaced by a symlink before open", async () => {
+		const f = fixture();
+		const source = join(f.cwd, "node_modules/file");
+		const outside = join(f.root, "outside");
+		mkdirSync(dirname(source), { recursive: true });
+		writeFileSync(source, "dependency");
+		writeFileSync(outside, "untouched");
+		let replaced = false;
+		await expect(
+			createImmutableReviewCheckout(
+				f.cwd,
+				f.sha,
+				createReviewDeadline(60_000),
+				undefined,
+				{
+					lstat: async (path) => {
+						const before = await lstat(path);
+						if (path === source && !replaced) {
+							unlinkSync(source);
+							symlinkSync(outside, source);
+							replaced = true;
+						}
+						return before;
+					},
+				},
+			),
+		).rejects.toMatchObject({ code: "ELOOP" });
+		expect(replaced).toBe(true);
+		expect(readFileSync(outside, "utf8")).toBe("untouched");
+		expect(
+			f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
+		).toHaveLength(1);
+	});
+	it("refuses source growth after the dependency size check and cleans the checkout", async () => {
+		const f = fixture();
+		const source = join(f.cwd, "node_modules/growing");
+		mkdirSync(dirname(source), { recursive: true });
+		writeFileSync(source, "small");
+		let grew = false;
+		const pending = createImmutableReviewCheckout(
+			f.cwd,
+			f.sha,
+			createReviewDeadline(60_000),
+			undefined,
+			{
+				lstat: async (path) => {
+					const before = await lstat(path);
+					if (path === source && !grew) {
+						const fd = openSync(source, "r+");
+						try {
+							ftruncateSync(fd, 128 * 1024 * 1024 + 1);
+						} finally {
+							closeSync(fd);
+						}
+						grew = true;
+					}
+					return before;
+				},
+			},
+		).then((checkout) => {
+			checkouts.push(checkout);
+			return checkout;
+		});
+		await expect(pending).rejects.toThrow("per-file byte limit");
+		expect(grew).toBe(true);
+		expect(
+			f.git("worktree", "list", "--porcelain").match(/^worktree /gm),
+		).toHaveLength(1);
+	});
 	it.each(["absolute", "relative", "chained"])(
 		"rejects %s tracked links into the live checkout",
 		async (kind) => {

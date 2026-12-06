@@ -192,6 +192,14 @@ captured commit rather than the live worktree:
   Workspace/package-manager symlinks are rewritten to point inside the captured
   checkout; dependency symlinks resolving outside the source repository are
   refused — external links need a repository-local installation.
+  Regular files are opened without following a final symlink and copied through
+  a bounded 64 KiB buffer. Actual bytes are checked against both quotas before
+  each write, including files growing after their metadata was inspected. An
+  overflow probe may read one extra byte; that byte is never written. Abort and
+  deadline guards run between chunks, descriptors close on every outcome, and
+  failed preparation removes the partial checkout. Executable modes are applied
+  only after a successful copy. This does not freeze same-user source mutations
+  or establish an OS sandbox.
 - Tracked symlinks must resolve inside the captured checkout (fail-closed).
 - Test-plan paths and JSON-embedded roots are remapped to the captured cwd; the
   task gains an explicit instruction to review and validate the captured commit

@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
+import { constants, type Stats } from "node:fs";
 import {
-	chmod,
-	copyFile,
+	type FileHandle,
 	lstat,
 	mkdir,
 	mkdtemp,
+	open,
 	opendir,
 	realpath,
 	rm,
@@ -43,6 +44,85 @@ export function accountDependencyCopyBytes(
 	return total;
 }
 
+/** Filesystem read port; never supplied by repository configuration. */
+export type DependencyChunkReader = (
+	file: FileHandle,
+	buffer: Buffer,
+	length: number,
+) => Promise<number>;
+
+const readDependencyChunk: DependencyChunkReader = async (
+	file,
+	buffer,
+	length,
+) => (await file.read(buffer, 0, length, null)).bytesRead;
+
+/** Copy regular-file bytes under fixed quotas before each write. The caller
+ * owns removal of a partial destination on failure. No whole-file buffering. */
+export async function copyDependencyFile(
+	from: string,
+	to: string,
+	copiedBytes: number,
+	guard: () => void,
+	read: DependencyChunkReader = readDependencyChunk,
+): Promise<number> {
+	guard();
+	const input = await open(
+		from,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
+	let output: FileHandle | undefined;
+	try {
+		const stat = await input.stat();
+		if (!stat.isFile())
+			throw new Error("Review dependencies contain an unsupported file kind.");
+		accountDependencyCopyBytes(copiedBytes, stat.size);
+		guard();
+		output = await open(
+			to,
+			constants.O_WRONLY |
+				constants.O_CREAT |
+				constants.O_EXCL |
+				constants.O_NOFOLLOW,
+			0o600,
+		);
+		const buffer = Buffer.allocUnsafe(64 * 1024);
+		let fileBytes = 0;
+		for (;;) {
+			guard();
+			// Read at most one byte beyond the remaining allowance to detect
+			// growth at a boundary; that probe byte is never written.
+			const length = Math.min(
+				buffer.length,
+				MAX_DEPENDENCY_FILE_BYTES - fileBytes + 1,
+				MAX_DEPENDENCY_TOTAL_BYTES - copiedBytes - fileBytes + 1,
+			);
+			const bytesRead = await read(input, buffer, length);
+			guard();
+			if (
+				!Number.isSafeInteger(bytesRead) ||
+				bytesRead < 0 ||
+				bytesRead > length
+			)
+				throw new Error("Review dependency copy has invalid read accounting.");
+			if (bytesRead === 0) break;
+			accountDependencyCopyBytes(copiedBytes, fileBytes + bytesRead);
+			await output.writeFile(buffer.subarray(0, bytesRead));
+			fileBytes += bytesRead;
+		}
+		guard();
+		await output.chmod(stat.mode & 0o777);
+		guard();
+		return accountDependencyCopyBytes(copiedBytes, fileBytes);
+	} finally {
+		try {
+			await output?.close();
+		} finally {
+			await input.close();
+		}
+	}
+}
+
 const execute = promisify(execFile);
 const contains = (root: string, file: string) => {
 	const path = relative(root, file);
@@ -57,6 +137,10 @@ export async function createImmutableReviewCheckout(
 	headSha: string,
 	deadline: ReviewDeadline,
 	signal?: AbortSignal,
+	dependencies: {
+		lstat?: (path: string) => Promise<Stats>;
+		readDependencyChunk?: DependencyChunkReader;
+	} = {},
 ) {
 	const sourceRoot = await realpath(source);
 	const ownedRoot = await realpath(
@@ -168,7 +252,7 @@ export async function createImmutableReviewCheckout(
 			guard();
 			if (++entries > 100_000 || depth > 64)
 				throw new Error("Review dependency copy exceeds its bounded scope.");
-			const stat = await lstat(from);
+			const stat = await (dependencies.lstat ?? lstat)(from);
 			if (stat.isSymbolicLink()) {
 				const target = await realpath(from);
 				if (!contains(sourceRoot, target))
@@ -200,9 +284,13 @@ export async function createImmutableReviewCheckout(
 					);
 				}
 			} else if (stat.isFile()) {
-				bytes = accountDependencyCopyBytes(bytes, stat.size);
-				await copyFile(from, to);
-				await chmod(to, stat.mode & 0o777);
+				bytes = await copyDependencyFile(
+					from,
+					to,
+					bytes,
+					guard,
+					dependencies.readDependencyChunk,
+				);
 			} else
 				throw new Error(
 					"Review dependencies contain an unsupported file kind.",
