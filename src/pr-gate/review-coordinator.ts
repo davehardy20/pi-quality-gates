@@ -138,6 +138,7 @@ export function createReviewCoordinator(
 		const controller = new AbortController();
 		activeController = controller;
 		inProgress = true;
+		state.lastRuntimeReceipt = undefined;
 		function releaseReview(): void {
 			// A completion handler may immediately start another review. Only
 			// release this run; its finally must not clear the next run's state.
@@ -175,6 +176,7 @@ export function createReviewCoordinator(
 					signal: controller.signal,
 				});
 				if (disposed) return;
+				state.lastRuntimeReceipt = result.runtimeReceipt;
 				const statusText = result.stamped
 					? `PR review: PASS ${headSha.slice(0, 8)}`
 					: result.escalated
@@ -200,6 +202,7 @@ export function createReviewCoordinator(
 						confidence: result.report?.confidence ?? null,
 						enabled: state.config.enabled,
 						tokenCount: state.tokens.size,
+						runtimeReceipt: result.runtimeReceipt ?? null,
 					},
 				});
 			} catch (error) {

@@ -27,6 +27,7 @@ import {
   ReviewerFailureOutputError,
   writeReviewerFailureOutput,
 } from "./reviewer-failure-output.js";
+import type { ReviewerRuntimeReceipt } from "./reviewer-runtime-receipt.js";
 
 // Re-export shared primitives for backwards compatibility
 export type { ReviewConfig } from "../shared/review-config.js";
@@ -51,11 +52,13 @@ export type {
 /** Diagnostic wire identity, shared without depending on the SDK launcher. */
 export interface SdkObservedStartupIdentity {
   type: "reviewer_startup_identity";
-  version: 1;
+  version: 2;
   mode: "review" | "startup-only";
   correlationId: string;
   resourcePolicy: "closed-sdk-v1";
   sdkRoot: string;
+  sdkVersion: "1.3.0" | "1.7.0";
+  model: { provider: string; id: string };
   hashes: Record<string, string>;
   nodeSha256: string;
   toolSource: string;
@@ -65,6 +68,8 @@ export interface SdkObservedStartupIdentity {
 }
 
 export interface ReviewerResult {
+  /** Parent-bound diagnostic observations, never an authorization source. */
+  runtimeReceipt?: ReviewerRuntimeReceipt;
   /** Internal authorization deadline, never authored by a reviewer. */
   reviewDeadline?: ReviewDeadline;
   /** Parent-computed plan size; dispatch overwrites any bridge-provided value. */

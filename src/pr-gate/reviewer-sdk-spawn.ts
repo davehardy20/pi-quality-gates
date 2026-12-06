@@ -190,6 +190,7 @@ export function createSdkReviewerLauncher(
 					!["1.3.0", "1.7.0"].includes(sdkMetadata.version)
 				)
 					fail();
+				const sdkVersion = sdkMetadata.version === "1.3.0" ? "1.3.0" : "1.7.0";
 				const node = snapshot(realpathSync(process.execPath));
 				const hashes = Object.fromEntries(
 					Object.entries(entries).map(([key, file]) => [
@@ -250,7 +251,15 @@ export function createSdkReviewerLauncher(
 				)
 					fail();
 				const selected = registry.find(provider, selector.slice(slash + 1));
-				if (!record(selected) || typeof selected.baseUrl !== "string") fail();
+				if (
+					!record(selected) ||
+					typeof selected.baseUrl !== "string" ||
+					typeof selected.provider !== "string" ||
+					typeof selected.id !== "string" ||
+					!reviewerModelIdentifier(selected)
+				)
+					fail();
+				const modelIdentity = { provider: selected.provider, id: selected.id };
 				if (
 					config.reviewerModelPolicy &&
 					!isEligibleReviewerModel(
@@ -350,7 +359,7 @@ export function createSdkReviewerLauncher(
 				);
 				const packet = {
 					version: 1,
-					mode: "review",
+					mode: "review" as const,
 					correlationId: randomUUID(),
 					remainingMs: deadline.remainingMs(),
 					cwd,
@@ -395,11 +404,15 @@ export function createSdkReviewerLauncher(
 							return;
 						if (
 							identity ||
-							event.version !== 1 ||
+							event.version !== 2 ||
 							event.mode !== packet.mode ||
 							event.correlationId !== packet.correlationId ||
 							event.resourcePolicy !== "closed-sdk-v1" ||
 							event.sdkRoot !== sdkRoot ||
+							event.sdkVersion !== sdkMetadata.version ||
+							!record(event.model) ||
+							event.model.provider !== selected.provider ||
+							event.model.id !== selected.id ||
 							event.nodeSha256 !== node.sha256 ||
 							event.toolSource !== tool.path ||
 							event.toolSha256 !== tool.sha256 ||
@@ -414,7 +427,23 @@ export function createSdkReviewerLauncher(
 							fault = true;
 							return;
 						}
-						identity = event as unknown as SdkObservedStartupIdentity;
+						// Retain only validated observations, never arbitrary worker fields.
+						identity = {
+							type: "reviewer_startup_identity",
+							version: 2,
+							mode: packet.mode,
+							correlationId: packet.correlationId,
+							resourcePolicy: "closed-sdk-v1",
+							sdkRoot,
+							sdkVersion,
+							model: modelIdentity,
+							hashes,
+							nodeSha256: node.sha256,
+							toolSource: tool.path,
+							toolSha256: tool.sha256,
+							guardSha256: contextGuard.sha256,
+							tools: ["read", "grep", "find", "ls", ...customNames],
+						};
 					} catch {
 						/* Non-event stdout is never a startup identity. */
 					}
