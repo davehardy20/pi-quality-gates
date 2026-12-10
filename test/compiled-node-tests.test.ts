@@ -50,6 +50,92 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it.each(["test/*", "test/nested", "**/nested", "test/n*"])(
+		"excludes descendants of directory pattern %s like TypeScript",
+		(pattern) => {
+			const root = fixture({ allowJs: true });
+			put(root, "test/nested/a.test.js", "export {};");
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { rootDir: ".", outDir: "build", allowJs: true },
+					include: ["test/**/*"],
+					exclude: [pattern],
+				}),
+			);
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.fileNames).not.toContain(
+				path.join(root, "test/nested/a.test.js"),
+			);
+			expect(mapCompiledNodeTest(root, root, "test/nested/a.test.js")).toBe(
+				"test/nested/a.test.js",
+			);
+		},
+	);
+	it.each([
+		[".js", ".ts", false],
+		[".js", ".tsx", false],
+		[".js", ".d.ts", true],
+		[".mjs", ".mts", false],
+		[".mjs", ".d.mts", false],
+		[".cjs", ".cts", false],
+		[".cjs", ".d.cts", false],
+		[".tsx", ".ts", false],
+	] as const)(
+		"honors compiler input precedence %s beside %s",
+		(extension, sibling, included) => {
+			const root = fixture({ allowJs: true, jsx: "react-jsx" });
+			const file = `test/priority.test${extension}`;
+			put(root, file, "export {};");
+			put(root, `test/priority.test${sibling}`, "export {};");
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.fileNames.includes(path.join(root, file))).toBe(included);
+			if (included)
+				expect(mapCompiledNodeTest(root, root, file)).toBe(
+					"build/test/priority.test.js",
+				);
+			else if (extension === ".tsx")
+				expect(() => mapCompiledNodeTest(root, root, file)).toThrow(/excluded/);
+			else expect(mapCompiledNodeTest(root, root, file)).toBe(file);
+		},
+	);
+	it.each([false, true])(
+		"keeps compiler-explicit JS and nonincluded TS sibling semantics (explicit=%s)",
+		(explicit) => {
+			const root = fixture({ allowJs: true });
+			const file = "test/specific.test.js";
+			put(root, file, "export {};");
+			put(root, "test/specific.test.ts", "export {};");
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { rootDir: ".", outDir: "build", allowJs: true },
+					...(explicit
+						? { files: [file, "test/specific.test.ts"], include: [] }
+						: { include: ["test/*.js"] }),
+				}),
+			);
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.fileNames).toContain(path.join(root, file));
+			expect(mapCompiledNodeTest(root, root, file)).toBe(
+				"build/test/specific.test.js",
+			);
+		},
+	);
 	it.each([
 		[{ include: ["**/*"] }, false],
 		[{ include: [".hidden/**/*"] }, true],

@@ -251,13 +251,21 @@ function selectedBy(
 				: /[*?]/.test(normalized) || path.extname(normalized)
 					? normalized
 					: `${normalized}/**/*`;
-			return new Minimatch(selection, {
+			const matcher = new Minimatch(selection, {
 				dot: kind === "exclude",
 				nobrace: true,
 				noext: true,
 				nocomment: true,
 				nonegate: true,
-			}).match(path.relative(directory, source).split(path.sep).join("/"));
+			});
+			const parts = path.relative(directory, source).split(path.sep);
+			// TypeScript excludes a matched directory and all descendants, even
+			// when the pattern itself ends in a single-level wildcard.
+			return kind === "exclude"
+				? parts.some((_, index) =>
+						matcher.match(parts.slice(0, index + 1).join("/")),
+					)
+				: matcher.match(parts.join("/"));
 		})
 		.some(Boolean);
 }
@@ -355,25 +363,48 @@ export function mapCompiledNodeTest(
 		throw new Error("Node test escapes its selected package.");
 	if (inside(outDir, source))
 		throw new Error("Node test is outside the proven compiler source scope.");
-	const explicitlyListed = config.files
-		? selectedBy(root, source, config.files, undefined, packageRoot, "files")
-		: false;
-	const included = selectedBy(
-		root,
-		source,
-		config.include,
-		config.files ? [] : ["**/*"],
-		packageRoot,
-	);
-	const excluded = selectedBy(
-		root,
-		source,
-		config.exclude,
-		["node_modules", "bower_components", "jspm_packages"],
-		packageRoot,
-		"exclude",
-	);
-	const compilerInput = explicitlyListed || (included && !excluded);
+	const selectionFor = (file: string) => {
+		const explicit = config.files
+			? selectedBy(root, file, config.files, undefined, packageRoot, "files")
+			: false;
+		const included = selectedBy(
+			root,
+			file,
+			config.include,
+			config.files ? [] : ["**/*"],
+			packageRoot,
+		);
+		const excluded = selectedBy(
+			root,
+			file,
+			config.exclude,
+			["node_modules", "bower_components", "jspm_packages"],
+			packageRoot,
+			"exclude",
+		);
+		return { explicit, selected: explicit || (included && !excluded) };
+	};
+	const selection = selectionFor(source);
+	const extension = path.extname(source);
+	// Match TypeScript's per-basename extension groups. Explicit files remain
+	// compiler inputs; a .d.ts sibling intentionally does not suppress .js.
+	const higher: Record<string, string[]> = {
+		".tsx": [".ts"],
+		".js": [".ts", ".tsx"],
+		".mjs": [".mts", ".d.mts"],
+		".cjs": [".cts", ".d.cts"],
+	};
+	const shadowed =
+		!selection.explicit &&
+		(higher[extension] ?? []).some((ext) => {
+			const sibling = source.slice(0, -extension.length) + ext;
+			if (!fs.existsSync(sibling) || !fs.statSync(sibling).isFile())
+				return false;
+			if (fs.realpathSync(sibling) !== sibling)
+				throw new Error("Symlinked competing compiler inputs are unsupported.");
+			return selectionFor(sibling).selected;
+		});
+	const compilerInput = selection.selected && !shadowed;
 	const allowJs =
 		options.allowJs?.value === undefined
 			? options.checkJs?.value === true
@@ -388,7 +419,6 @@ export function mapCompiledNodeTest(
 		throw new Error("Node test is excluded from the compiler emit scope.");
 	if (/\.d\.(?:ts|mts|cts)$/.test(source))
 		throw new Error("Declaration files do not emit runtime tests.");
-	const extension = path.extname(source);
 	let outputExtension: string;
 	if (extension === ".mts") outputExtension = ".mjs";
 	else if (extension === ".cts") outputExtension = ".cjs";

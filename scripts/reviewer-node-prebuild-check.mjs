@@ -61,14 +61,16 @@ try {
 		"compiled-fail",
 		"direct-js",
 		"check-js",
+		"shadowed-js",
 	]) {
 		const failure = mode === "compiled-fail";
 		const direct = mode === "direct-js";
 		const checkJs = mode === "check-js";
+		const shadowed = mode === "shadowed-js";
 		const source = join(root, mode);
 		const testFile = direct
 			? "test/a.test.mjs"
-			: checkJs
+			: checkJs || shadowed
 				? "test/a.test.js"
 				: "test/a.test.ts";
 		const outputFile = direct ? "build/value.js" : "build/test/a.test.js";
@@ -92,6 +94,7 @@ try {
 					types: [],
 					noEmitOnError: true,
 					...(checkJs ? { checkJs: true } : {}),
+					...(shadowed ? { allowJs: true } : {}),
 				},
 				include: direct
 					? ["value.ts"]
@@ -100,14 +103,21 @@ try {
 						: ["test/**/*"],
 			}),
 		);
-		const content = checkJs
-			? '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; import {value} from "../value.js"; test("checkJs consumes emitted entry", () => assert.equal(value, 42));\n'
-			: direct
-				? 'import test from "node:test"; import assert from "node:assert/strict"; import {value} from "../build/value.js"; test("direct JS consumes compiled TS", () => assert.equal(value, 42));\n'
-				: failure
-					? 'export const broken: number = "intentional compiler failure";\n'
-					: '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; test("captured emitted test", () => assert.ok(new URL(import.meta.url).pathname.endsWith("/build/test/a.test.js")));\n';
+		const content = shadowed
+			? 'import test from "node:test"; import assert from "node:assert/strict"; test("changed JS must be executed", () => assert.fail("intentional direct-JS failure"));\n'
+			: checkJs
+				? '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; import {value} from "../value.js"; test("checkJs consumes emitted entry", () => assert.equal(value, 42));\n'
+				: direct
+					? 'import test from "node:test"; import assert from "node:assert/strict"; import {value} from "../build/value.js"; test("direct JS consumes compiled TS", () => assert.equal(value, 42));\n'
+					: failure
+						? 'export const broken: number = "intentional compiler failure";\n'
+						: '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; test("captured emitted test", () => assert.ok(new URL(import.meta.url).pathname.endsWith("/build/test/a.test.js")));\n';
 		writeFileSync(join(source, testFile), content);
+		if (shadowed)
+			writeFileSync(
+				join(source, "test/a.test.ts"),
+				'// @ts-nocheck\nimport test from "node:test"; test("unrelated TS sibling passes", () => {});\n',
+			);
 		if (direct || checkJs)
 			writeFileSync(join(source, "value.ts"), "export const value = 42;\n");
 		const digest = createHash("sha256").update(content).digest("hex");
@@ -139,7 +149,7 @@ try {
 				(call) => call.tool === "run_node_test",
 			);
 			assert.equal(call?.prebuild, "tsc");
-			assert.deepEqual(call.args, [direct ? testFile : outputFile]);
+			assert.deepEqual(call.args, [direct || shadowed ? testFile : outputFile]);
 			assert.equal(call.import, undefined);
 			assert.equal(existsSync(join(source, "build")), false);
 			assert.equal(existsSync(join(captured.cwd, "build")), false);
@@ -159,9 +169,23 @@ try {
 			);
 			assert.equal(
 				result.nodeTestPhases.test.status,
-				failure ? "not-run" : "passed",
+				failure ? "not-run" : shadowed ? "failed" : "passed",
 			);
-			assert.equal(result.exitCode, failure ? null : 0);
+			assert.equal(result.exitCode, failure ? null : shadowed ? 1 : 0);
+			let siblingControlExitCode = null;
+			if (shadowed) {
+				const control = await runSafeCommand(
+					"run_node_test",
+					{ paths: [outputFile], timeoutMs: call.timeoutMs },
+					captured.cwd,
+				);
+				assert.equal(
+					control.exitCode,
+					0,
+					"The unrelated emitted TS sibling must pass, proving the wrong route would miss the changed JS failure.",
+				);
+				siblingControlExitCode = control.exitCode;
+			}
 			assert.equal(existsSync(join(source, "build")), false);
 			assert.equal(
 				createHash("sha256")
@@ -171,17 +195,20 @@ try {
 			);
 			await captured.assertUnchanged();
 			cases.push({
-				name: checkJs
-					? "checkjs-implies-compiled-javascript"
-					: direct
-						? "direct-javascript-consumes-captured-emit"
-						: failure
-							? "compiler-failure-prevents-tests"
-							: "fresh-captured-emit-and-test",
+				name: shadowed
+					? "shadowed-javascript-must-fail-directly"
+					: checkJs
+						? "checkjs-implies-compiled-javascript"
+						: direct
+							? "direct-javascript-consumes-captured-emit"
+							: failure
+								? "compiler-failure-prevents-tests"
+								: "fresh-captured-emit-and-test",
 				fixtureHead: head,
 				sourceBuildAbsent: true,
 				capturedOutputExists: existsSync(join(captured.cwd, outputFile)),
 				exitCode: result.exitCode,
+				siblingControlExitCode,
 				phases: result.nodeTestPhases,
 			});
 		} finally {
