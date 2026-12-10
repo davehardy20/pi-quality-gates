@@ -603,6 +603,86 @@ describe("createReviewerExecution model fallback", () => {
 		expect(result.report?.status).toBe("PASS");
 	});
 
+	for (const variant of [
+		"valid",
+		"overflow",
+		"timeout",
+		"unconfirmed",
+		"failed-exit",
+		"cancel",
+		"unknown-kind",
+		"wrong-version",
+		"expired",
+	] as const) {
+		it(`typed provider retry preserves lifecycle gates: ${variant}`, async () => {
+			const controller = new AbortController();
+			let remaining = 1000;
+			const deadline = {
+				budgetMs: 1000,
+				remainingMs: () => remaining,
+				elapsedMs: () => 1000 - remaining,
+			};
+			const failure: ReviewerResult = {
+				...emptyFailureResult("primary/model"),
+				rawOutput: "bounded worker control",
+				exitCode: variant === "failed-exit" ? 1 : 0,
+				stderr: "bounded diagnostic",
+				terminationConfirmed: variant !== "unconfirmed",
+				outputOverflowed: variant === "overflow",
+				timedOut: variant === "timeout",
+				retryableProviderFailure: {
+					version: variant === "wrong-version" ? 2 : 1,
+					kind:
+						variant === "unknown-kind" ? "invented" : "provider_rate_limited",
+				} as never,
+			};
+			const spawnReviewer = vi.fn(async () => {
+				if (variant === "cancel") controller.abort();
+				if (variant === "expired") remaining = 0;
+				return spawnReviewer.mock.calls.length === 1
+					? failure
+					: passResult("fallback/model");
+			});
+			const execution = createReviewerExecution({
+				getPromptsDir: () => "/prompts",
+				readSystemPrompt: () => "sys",
+				renderTaskTemplate: () => "task",
+				spawnReviewer,
+			});
+			const result = await execution.runAttempt({
+				task: "fixture",
+				files: [],
+				cwd: "/r",
+				signal: controller.signal,
+				deadline,
+				config: makeConfig("primary/model", ["fallback/model"]),
+			});
+			expect(spawnReviewer).toHaveBeenCalledTimes(variant === "valid" ? 2 : 1);
+			expect(result.report?.status).toBe(
+				variant === "valid" ? "PASS" : undefined,
+			);
+		});
+	}
+
+	it("does not use legacy empty-output authority with a guarded host spawner", async () => {
+		const spawn = vi.fn(async () => emptyFailureResult("primary/model"));
+		const execution = createReviewerExecution({
+			getPromptsDir: () => "/prompts",
+			readSystemPrompt: () => "sys",
+			renderTaskTemplate: () => "task",
+			bindHostSpawner: () => spawn,
+		});
+		await execution.runAttempt(
+			{
+				task: "fixture",
+				files: [],
+				cwd: "/r",
+				config: makeConfig("primary/model", ["fallback/model"]),
+			},
+			{} as never,
+		);
+		expect(spawn).toHaveBeenCalledOnce();
+	});
 	it("tries only distinct reviewer candidates in their configured order", async () => {
 		const selection = selectIndependentReviewerModels(
 			["p/author", "p/first", "p/author", "p/second", "p/third"],

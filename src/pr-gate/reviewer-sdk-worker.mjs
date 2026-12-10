@@ -18,6 +18,10 @@ import {
 	createClosedReviewerSession,
 	createValidationRootGuard,
 } from "./reviewer-closed-session.ts";
+import {
+	classifyProviderDiagnostics,
+	observeProviderHttpFailures,
+} from "./reviewer-provider-failure.ts";
 
 // No CLI import, DefaultResourceLoader, global settings/auth store, or ambient
 // extension discovery. IPC comes only from the supervising host, never a tool.
@@ -348,203 +352,263 @@ async function run(request) {
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.PI_OFFLINE = "1";
 	process.env.TMPDIR = agentDir;
-	const modules = {};
-	for (const [name, file] of Object.entries(paths)) {
-		stage = `import-sdk:${name}`;
-		guard();
-		modules[name] = await import(pathToFileURL(file).href);
-		guard();
-		if (digest(file) !== request.hashes[name]) fail();
-	}
-	stage = "model-runtime";
-	const credentials = modules.auth.AuthStorage.inMemory();
-	const runtimeOptions = {
-		credentials,
-		modelsPath: null,
-		refreshOnCreate: false,
-		allowModelNetwork: false,
-	};
-	let modelRuntime = await modules.models.ModelRuntime.create(runtimeOptions);
-	guard();
-	// Do not register providers: that API launches a full availability refresh,
-	// including unrelated ambient credential probes. Use the existing builtin
-	// provider, explicit parent-selected model, and selected-provider key only.
-	const provider = modelRuntime.getProvider(request.model.provider);
-	if (!provider) fail();
-	if (!startupOnly) {
-		stage = "model-authentication";
-		if (provider.auth.oauth && !provider.auth.apiKey) {
-			// The parent has already resolved/refreshed OAuth. Borrow its access
-			// token as an opaque request credential, never a fabricated OAuth
-			// record or a copied refresh token. The SDK's config overlay adds a
-			// bearer handler while retaining its normal auth check/resolution.
-			// This reference is deliberately unset: without the runtime key there
-			// is no dummy credential or ambient fallback. No secret goes to disk.
-			delete process.env.PI_REVIEWER_NO_FALLBACK_AUTH;
-			const modelsPath = join(agentDir, "reviewer-models.json");
-			writeFileSync(
-				modelsPath,
-				JSON.stringify({
-					providers: {
-						[request.model.provider]: {
-							apiKey: ["$", "{PI_REVIEWER_NO_FALLBACK_AUTH}"].join(""),
-						},
-					},
-				}),
-				{ flag: "wx", mode: 0o400 },
-			);
-			guard();
-			modelRuntime = await modules.models.ModelRuntime.create({
-				...runtimeOptions,
-				modelsPath,
-			});
-			guard();
-		}
-
-		await modelRuntime.setRuntimeApiKey(
-			request.model.provider,
-			request.auth.apiKey,
-		);
-	}
-	guard();
-	const model = { ...request.model, baseUrl: baseUrl.href, headers };
-	// Discard the tool source's lifecycle handlers and commands. Retain only
-	// selected tool definitions and the fixed startup-free context redactor.
-	stage = "load-extensions";
-	const loaded = await modules.extensions.loadExtensions(
-		[toolPath, guardPath],
-		cwd,
+	let promptActive = false;
+	let toolExecutionObserved = false;
+	const providerHttp = observeProviderHttpFailures(
+		baseUrl,
+		() =>
+			promptActive &&
+			!toolExecutionObserved &&
+			!stopped &&
+			performance.now() < expires,
 	);
-	guard();
-	if (loaded.errors.length || loaded.extensions.length !== 2) {
-		const detail = loaded.errors[0]?.error;
-		fail(typeof detail === "string" ? new Error(detail) : undefined);
-	}
-	if (
-		digest(toolPath) !== request.toolSha256 ||
-		digest(guardPath) !== request.guardSha256
-	)
-		fail();
-	const toolExtension = loaded.extensions.find(
-		(item) => item.resolvedPath === toolPath,
-	);
-	const contextPolicy = loaded.extensions.find(
-		(item) => item.resolvedPath === guardPath,
-	);
-	if (!toolExtension || !contextPolicy) fail();
-	stage = "select-tools";
-	const safeTools = [...toolExtension.tools.values()]
-		.map((tool) => tool.definition)
-		.filter((tool) => allowed.has(tool.name));
-	if (
-		CLOSED_REVIEWER_SAFE_TOOLS.some(
-			(name) => safeTools.filter((tool) => tool.name === name).length !== 1,
-		)
-	)
-		fail();
-	const customTools = [
-		...validatedReadTools(modules.sdk.createReadOnlyTools(cwd), cwd),
-		...createValidationRootGuard(safeTools, cwd),
-	];
-	const tools = customTools.map((tool) => tool.name);
-	stage = "create-session";
-	reviewer = await createClosedReviewerSession(
-		{
-			SettingsManager: modules.settings.SettingsManager,
-			SessionManager: modules.sessions.SessionManager,
-			createExtensionRuntime: modules.extensions.createExtensionRuntime,
-			createAgentSession: modules.sdk.createAgentSession,
-		},
-		{
-			cwd,
-			agentDir,
-			model,
-			modelRuntime,
-			systemPrompt: request.systemPrompt,
-			tools,
-			customTools,
-			requiredVitestCalls: request.requiredVitestCalls,
-			contextPolicies: [contextPolicy],
-			guard,
-		},
-	);
-	guard();
-	// Observed file identity, not OS/native loaded-byte attestation or a grant.
-	emit({
-		type: "reviewer_startup_identity",
-		version: 2,
-		correlationId: request.correlationId,
-		mode,
-		sdkRoot,
-		sdkVersion: metadata.version,
-		model: { provider: model.provider, id: model.id },
-		hashes: request.hashes,
-		nodeSha256: request.nodeSha256,
-		toolSource: toolPath,
-		toolSha256: request.toolSha256,
-		guardSha256: request.guardSha256,
-		resourcePolicy: "closed-sdk-v1",
-		tools,
-	});
-	if (startupOnly) {
-		stage = "dispose";
-		await reviewer.dispose();
-		return;
-	}
-	let assistantFailed = false;
-	let terminalAnswer;
-	const unsubscribe = reviewer.subscribe((event) => {
-		if (event?.type === "message_start" && event.message?.role === "assistant")
-			assistantStarted = true;
-		// A later turn/start invalidates an earlier report, including failures
-		// swallowed by Agent.runWithLifecycle before prompt() resolves normally.
-		if (
-			event?.type === "agent_start" ||
-			event?.type === "turn_start" ||
-			(event?.type === "message_start" && event.message?.role === "assistant")
-		) {
-			terminalAnswer = undefined;
-			return;
-		}
-		if (event?.type !== "message_end" || event.message?.role !== "assistant")
-			return;
-		assistantStarted = true;
-		const reason = event.message.stopReason;
-		if (!assistantFailed) {
-			assistantStopReason = reason;
-			assistantError = event.message.errorMessage;
-		}
-		if (reason !== "stop" && reason !== "toolUse") assistantFailed = true;
-		terminalAnswer = reason === "stop" ? event : undefined;
-	});
-	stage = "prompt";
 	try {
-		await reviewer.prompt(request.task);
+		const modules = {};
+		for (const [name, file] of Object.entries(paths)) {
+			stage = `import-sdk:${name}`;
+			guard();
+			modules[name] = await import(pathToFileURL(file).href);
+			guard();
+			if (digest(file) !== request.hashes[name]) fail();
+		}
+		stage = "model-runtime";
+		const credentials = modules.auth.AuthStorage.inMemory();
+		const runtimeOptions = {
+			credentials,
+			modelsPath: null,
+			refreshOnCreate: false,
+			allowModelNetwork: false,
+		};
+		let modelRuntime = await modules.models.ModelRuntime.create(runtimeOptions);
 		guard();
-	} finally {
-		const previousStage = stage;
-		stage = "dispose";
-		unsubscribe();
-		await reviewer.dispose();
-		stage = previousStage;
-	}
-	stage = "terminal-answer";
-	if (
-		assistantFailed ||
-		terminalAnswer?.message.stopReason !== "stop" ||
-		!Array.isArray(terminalAnswer.message.content) ||
-		!terminalAnswer.message.content.some(
-			(part) =>
-				part?.type === "text" &&
-				typeof part.text === "string" &&
-				part.text.trim(),
+		// Do not register providers: that API launches a full availability refresh,
+		// including unrelated ambient credential probes. Use the existing builtin
+		// provider, explicit parent-selected model, and selected-provider key only.
+		const provider = modelRuntime.getProvider(request.model.provider);
+		if (!provider) fail();
+		if (!startupOnly) {
+			stage = "model-authentication";
+			if (provider.auth.oauth && !provider.auth.apiKey) {
+				// The parent has already resolved/refreshed OAuth. Borrow its access
+				// token as an opaque request credential, never a fabricated OAuth
+				// record or a copied refresh token. The SDK's config overlay adds a
+				// bearer handler while retaining its normal auth check/resolution.
+				// This reference is deliberately unset: without the runtime key there
+				// is no dummy credential or ambient fallback. No secret goes to disk.
+				delete process.env.PI_REVIEWER_NO_FALLBACK_AUTH;
+				const modelsPath = join(agentDir, "reviewer-models.json");
+				writeFileSync(
+					modelsPath,
+					JSON.stringify({
+						providers: {
+							[request.model.provider]: {
+								apiKey: ["$", "{PI_REVIEWER_NO_FALLBACK_AUTH}"].join(""),
+							},
+						},
+					}),
+					{ flag: "wx", mode: 0o400 },
+				);
+				guard();
+				modelRuntime = await modules.models.ModelRuntime.create({
+					...runtimeOptions,
+					modelsPath,
+				});
+				guard();
+			}
+
+			await modelRuntime.setRuntimeApiKey(
+				request.model.provider,
+				request.auth.apiKey,
+			);
+		}
+		guard();
+		const model = { ...request.model, baseUrl: baseUrl.href, headers };
+		// Discard the tool source's lifecycle handlers and commands. Retain only
+		// selected tool definitions and the fixed startup-free context redactor.
+		stage = "load-extensions";
+		const loaded = await modules.extensions.loadExtensions(
+			[toolPath, guardPath],
+			cwd,
+		);
+		guard();
+		if (loaded.errors.length || loaded.extensions.length !== 2) {
+			const detail = loaded.errors[0]?.error;
+			fail(typeof detail === "string" ? new Error(detail) : undefined);
+		}
+		if (
+			digest(toolPath) !== request.toolSha256 ||
+			digest(guardPath) !== request.guardSha256
 		)
-	)
-		fail();
-	// Emit no intermediate/failed report, and only after prompt and disposal.
-	guard();
-	emit(terminalAnswer);
-	secrets = [];
+			fail();
+		const toolExtension = loaded.extensions.find(
+			(item) => item.resolvedPath === toolPath,
+		);
+		const contextPolicy = loaded.extensions.find(
+			(item) => item.resolvedPath === guardPath,
+		);
+		if (!toolExtension || !contextPolicy) fail();
+		stage = "select-tools";
+		const safeTools = [...toolExtension.tools.values()]
+			.map((tool) => tool.definition)
+			.filter((tool) => allowed.has(tool.name));
+		if (
+			CLOSED_REVIEWER_SAFE_TOOLS.some(
+				(name) => safeTools.filter((tool) => tool.name === name).length !== 1,
+			)
+		)
+			fail();
+		const customTools = [
+			...validatedReadTools(modules.sdk.createReadOnlyTools(cwd), cwd),
+			...createValidationRootGuard(safeTools, cwd),
+		];
+		const tools = customTools.map((tool) => tool.name);
+		stage = "create-session";
+		reviewer = await createClosedReviewerSession(
+			{
+				SettingsManager: modules.settings.SettingsManager,
+				SessionManager: modules.sessions.SessionManager,
+				createExtensionRuntime: modules.extensions.createExtensionRuntime,
+				createAgentSession: modules.sdk.createAgentSession,
+			},
+			{
+				cwd,
+				agentDir,
+				model,
+				modelRuntime,
+				systemPrompt: request.systemPrompt,
+				tools,
+				customTools,
+				requiredVitestCalls: request.requiredVitestCalls,
+				contextPolicies: [contextPolicy],
+				guard,
+			},
+		);
+		guard();
+		// Observed file identity, not OS/native loaded-byte attestation or a grant.
+		emit({
+			type: "reviewer_startup_identity",
+			version: 2,
+			correlationId: request.correlationId,
+			mode,
+			sdkRoot,
+			sdkVersion: metadata.version,
+			model: { provider: model.provider, id: model.id },
+			hashes: request.hashes,
+			nodeSha256: request.nodeSha256,
+			toolSource: toolPath,
+			toolSha256: request.toolSha256,
+			guardSha256: request.guardSha256,
+			resourcePolicy: "closed-sdk-v1",
+			tools,
+		});
+		if (startupOnly) {
+			stage = "dispose";
+			await reviewer.dispose();
+			return;
+		}
+		let assistantFailed = false;
+		let terminalAnswer;
+		let terminalStopReason;
+		let terminalDiagnostics;
+		const unsubscribe = reviewer.subscribe((event) => {
+			if (
+				event?.type === "tool_execution_start" ||
+				event?.type === "tool_execution_end"
+			)
+				toolExecutionObserved = true;
+			if (
+				event?.type === "message_start" &&
+				event.message?.role === "assistant"
+			)
+				assistantStarted = true;
+			// A later turn/start invalidates an earlier report, including failures
+			// swallowed by Agent.runWithLifecycle before prompt() resolves normally.
+			if (
+				event?.type === "agent_start" ||
+				event?.type === "turn_start" ||
+				(event?.type === "message_start" && event.message?.role === "assistant")
+			) {
+				terminalAnswer = undefined;
+				terminalStopReason = undefined;
+				terminalDiagnostics = undefined;
+				if (event.type !== "message_start") providerHttp.reset();
+				return;
+			}
+			if (event?.type !== "message_end" || event.message?.role !== "assistant")
+				return;
+			assistantStarted = true;
+			const reason = event.message.stopReason;
+			if (reason === "toolUse") toolExecutionObserved = true;
+			terminalStopReason = reason;
+			terminalDiagnostics = event.message.diagnostics;
+			if (!assistantFailed) {
+				assistantStopReason = reason;
+				assistantError = event.message.errorMessage;
+			}
+			if (reason !== "stop" && reason !== "toolUse") assistantFailed = true;
+			terminalAnswer = reason === "stop" ? event : undefined;
+		});
+		stage = "prompt";
+		let providerFailure;
+		try {
+			providerHttp.reset();
+			promptActive = true;
+			await reviewer.prompt(request.task);
+			guard();
+			providerFailure =
+				providerHttp.kind() ??
+				(!providerHttp.hasResponse()
+					? classifyProviderDiagnostics(terminalDiagnostics)
+					: undefined);
+		} finally {
+			promptActive = false;
+			providerHttp.reset();
+			const previousStage = stage;
+			stage = "dispose";
+			unsubscribe();
+			await reviewer.dispose();
+			stage = previousStage;
+		}
+		stage = "terminal-answer";
+		if (
+			assistantFailed ||
+			terminalAnswer?.message.stopReason !== "stop" ||
+			!Array.isArray(terminalAnswer.message.content) ||
+			!terminalAnswer.message.content.some(
+				(part) =>
+					part?.type === "text" &&
+					typeof part.text === "string" &&
+					part.text.trim(),
+			)
+		) {
+			const kind =
+				terminalStopReason === "error"
+					? providerFailure
+					: !assistantFailed && terminalStopReason === "stop"
+						? "empty_terminal"
+						: undefined;
+			if (kind && assistantStarted && !toolExecutionObserved) {
+				guard();
+				emit({
+					type: "reviewer_retryable_failure",
+					version: 1,
+					correlationId: request.correlationId,
+					kind,
+					assistantStarted: true,
+					toolExecutionObserved: false,
+				});
+				return;
+			}
+			fail();
+		}
+		// Emit no intermediate/failed report, and only after prompt and disposal.
+		guard();
+		emit(terminalAnswer);
+		secrets = [];
+	} finally {
+		promptActive = false;
+		providerHttp.dispose();
+	}
 }
 
 async function stop() {

@@ -29,6 +29,10 @@ import {
 	spawnReviewer,
 } from "./reviewer.js";
 import { CLOSED_REVIEWER_SAFE_TOOLS } from "./reviewer-closed-session.js";
+import {
+	isRetryableProviderFailureKind,
+	type RetryableProviderFailureKind,
+} from "./reviewer-provider-failure.js";
 
 const entries = {
 	auth: "dist/core/auth-storage.js",
@@ -132,12 +136,17 @@ export function createSdkReviewerLauncher(
 		| {
 				worker: ReturnType<typeof snapshot>;
 				session: ReturnType<typeof snapshot>;
+				providerFailure: ReturnType<typeof snapshot>;
 		  }
 		| undefined;
 	try {
 		bootstrap = {
 			worker: snapshot(
 				join(packageRoot, "src/pr-gate/reviewer-sdk-worker.mjs"),
+				true,
+			),
+			providerFailure: snapshot(
+				join(packageRoot, "src/pr-gate/reviewer-provider-failure.ts"),
 				true,
 			),
 			session: snapshot(
@@ -174,6 +183,8 @@ export function createSdkReviewerLauncher(
 			let fault = false;
 			let identity: SdkObservedStartupIdentity | undefined;
 			let completed = false;
+			let retryableFailure: RetryableProviderFailureKind | undefined;
+			let assistantOutputObserved = false;
 			const guard = () => {
 				if (fault || signal?.aborted || deadline.remainingMs() <= 0) fail();
 			};
@@ -358,6 +369,11 @@ export function createSdkReviewerLauncher(
 					bootstrap.session.bytes,
 					{ flag: "wx", mode: 0o400 },
 				);
+				await writeFile(
+					join(boot, "reviewer-provider-failure.ts"),
+					bootstrap.providerFailure.bytes,
+					{ flag: "wx", mode: 0o400 },
+				);
 				const packet = {
 					version: 1,
 					mode: "review" as const,
@@ -401,6 +417,31 @@ export function createSdkReviewerLauncher(
 				const observer = createBoundedLineProcessor(1_048_576, (line) => {
 					try {
 						const event: unknown = JSON.parse(line);
+						if (
+							record(event) &&
+							event.type === "message_end" &&
+							record(event.message) &&
+							event.message.role === "assistant"
+						)
+							assistantOutputObserved = true;
+						if (record(event) && event.type === "reviewer_retryable_failure") {
+							if (
+								!identity ||
+								retryableFailure ||
+								event.version !== 1 ||
+								event.correlationId !== packet.correlationId ||
+								event.assistantStarted !== true ||
+								event.toolExecutionObserved !== false ||
+								!isRetryableProviderFailureKind(event.kind) ||
+								Object.keys(event).sort().join(",") !==
+									"assistantStarted,correlationId,kind,toolExecutionObserved,type,version"
+							) {
+								fault = true;
+								return;
+							}
+							retryableFailure = event.kind;
+							return;
+						}
 						if (!record(event) || event.type !== "reviewer_startup_identity")
 							return;
 						if (
@@ -517,6 +558,8 @@ export function createSdkReviewerLauncher(
 					exitSignal ||
 					fault ||
 					observer.overflowed() ||
+					result.outputOverflowed ||
+					result.timedOut ||
 					!identity ||
 					signal?.aborted ||
 					deadline.remainingMs() <= 0
@@ -529,7 +572,20 @@ export function createSdkReviewerLauncher(
 							"Closed SDK startup identity or lifecycle refused.",
 						sidecarPath: result.sidecarPath ?? root,
 						startupIdentity: identity,
+						retryableProviderFailure: undefined,
 					};
+				if (retryableFailure) {
+					const accepted = result.report === null && !assistantOutputObserved;
+					completed = accepted;
+					return {
+						...result,
+						report: null,
+						startupIdentity: identity,
+						retryableProviderFailure: accepted
+							? { version: 1, kind: retryableFailure }
+							: undefined,
+					};
+				}
 				completed = result.report !== null;
 				return { ...result, startupIdentity: identity };
 			} catch {

@@ -240,7 +240,7 @@ captured commit rather than the live worktree:
 - Bounds result capture at 262,144 characters and fails closed on overflow.
 - Fails closed if `orchestrate` is unavailable, the request times out, or the session shuts down. Shutdown clears pending timers/correlation state.
 
-The launcher captures worker/session source at extension registration, resolves
+The launcher captures worker/session/provider-observer source at extension registration, resolves
 only the selected builtin HTTPS provider through the actual caller context, and
 sends its resolved credential over private IPC, not argv, environment or files.
 OAuth-only providers use a credential-free SDK config overlay and an in-memory
@@ -263,6 +263,22 @@ Only confirmed successful termination allows deletion of the private directory;
 failures retain diagnostics, and unconfirmed closure retains the PID/root.
 Worker diagnostics retain bounded error causes after credential redaction, before
 truncation. No stack, prompt, auth store or environment dump is logged.
+
+Provider fallback uses a correlated `reviewer_retryable_failure` v1 control
+event, emitted only after disposal and confirmed successful worker close. It
+permits an eligible next model after a genuinely empty terminal answer or a
+structured transient provider failure, before any tool execution. The worker
+observes only HTTP 408/429/502/503/504 at the selected HTTPS provider origin and
+base-path boundary, with a matching nonredirected final URL, or supported SDK
+structured diagnostics when no HTTP response was observed. Error-message prose
+never supplies retry authority. The worker-local fetch observer delegates the
+original request unchanged, retains no body/headers/URLs and restores fetch on
+exit. A newer response, prompt epoch, tool call, cancellation or deadline revokes
+stale observations. Authentication, startup, validation, malformed IPC, overflow,
+timeout and unconfirmed termination never permit SDK fallback. Each attempt
+resolves authentication again, rechecks independent-model eligibility and shares
+the original overall deadline. Retries cannot stamp PASS themselves. Legacy
+injected/direct integrations retain their existing empty-output fallback.
 
 Successful host SDK reviews also retain a diagnostic runtime receipt in the
 completion message details and `/pr-review-status`. Startup protocol v2 binds

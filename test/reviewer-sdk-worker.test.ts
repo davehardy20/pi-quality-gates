@@ -96,12 +96,29 @@ function fixture(
 		missingMetadata?: "run_ruff";
 		socketProbe?: boolean;
 		identityModelId?: string;
+		envelopeTamper?:
+			| "wrong-correlation"
+			| "duplicate"
+			| "extra"
+			| "invalid-kind"
+			| "assistant-answer";
+		toolEvent?: boolean;
+		assistantMessagesByModel?: Record<
+			string,
+			{
+				stopReason?: string;
+				text?: string;
+				errorMessage?: string;
+				diagnostics?: unknown[];
+			}[]
+		>;
 		readPath?: unknown;
 		readTool?: "read" | "grep" | "find" | "ls";
 		assistantMessages?: {
 			stopReason?: string;
 			text?: string;
 			errorMessage?: string;
+			diagnostics?: unknown[];
 		}[];
 		extensionError?: string;
 		failure?: {
@@ -153,6 +170,25 @@ function fixture(
 		auth: file(
 			join(sdkRoot, "dist/core/auth-storage.js"),
 			`${record} import { tmpdir } from "node:os"; note("auth-import");
+			${
+				options.envelopeTamper
+					? `
+			const originalWrite = process.stdout.write.bind(process.stdout);
+			process.stdout.write = (chunk, ...args) => {
+				let event;
+				try { event = JSON.parse(String(chunk)); } catch { return originalWrite(chunk, ...args); }
+				if (event.type === "reviewer_retryable_failure") {
+					${options.envelopeTamper === "wrong-correlation" ? 'event.correlationId = "wrong";' : ""}
+					${options.envelopeTamper === "invalid-kind" ? 'event.kind = "invented";' : ""}
+					${options.envelopeTamper === "extra" ? 'event.extra = "untrusted";' : ""}
+					${options.envelopeTamper === "duplicate" ? 'originalWrite(JSON.stringify(event) + "\\n");' : ""}
+					${options.envelopeTamper === "assistant-answer" ? 'originalWrite(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "not a report" }] } }) + "\\n");' : ""}
+					return originalWrite(JSON.stringify(event) + "\\n", ...args);
+				}
+				return originalWrite(chunk, ...args);
+			};`
+					: ""
+			}
 			${
 				options.identityModelId
 					? `
@@ -322,11 +358,13 @@ function fixture(
 							const auth = await options.modelRuntime.getAuth(options.model);
 							if (auth?.auth.apiKey !== options.modelRuntime.key) throw Error("request authentication missing");
 							${throwAt("prompt")}
+							${options.toolEvent ? 'listener({ type: "tool_execution_start", toolName: "read" });' : ""}
 							${options.selectedConfig && !["not-run", "unavailable"].includes(options.selectedConfig) ? `await options.customTools.find(tool => tool.name === "run_vitest").execute("selected-config", { cwd: ${JSON.stringify(workspace)}, config: "config.ts", paths: ["test.test.ts"], timeoutMs: 1000 });` : ""}
 							${options.readPath === undefined ? "" : `await options.customTools.find(tool => tool.name === ${JSON.stringify(options.readTool ?? "read")}).execute("fixture-call", { path: ${JSON.stringify(options.readPath)} });`}
-							for (const message of ${JSON.stringify(options.assistantMessages ?? [{ stopReason: "stop", text: report }])}) {
+							const byModel = ${JSON.stringify(options.assistantMessagesByModel ?? {})};
+							for (const message of byModel[options.model.id] ?? ${JSON.stringify(options.assistantMessages ?? [{ stopReason: "stop", text: report }])}) {
 								listener({ type: "message_start", message: { role: "assistant" } });
-								listener({ type: "message_end", message: { role: "assistant", stopReason: message.stopReason, errorMessage: message.errorMessage, content: [{ type: "text", text: ${options.echoKey ? "options.modelRuntime.key" : 'message.text ?? ""'} }] } });
+								listener({ type: "message_end", message: { role: "assistant", stopReason: message.stopReason, errorMessage: message.errorMessage, diagnostics: message.diagnostics, content: [{ type: "text", text: ${options.echoKey ? "options.modelRuntime.key" : 'message.text ?? ""'} }] } });
 							}
 							${options.trailingStart ? `listener({ type: ${JSON.stringify(options.trailingStart)}, message: { role: "assistant" } });` : ""}
 						},
@@ -493,6 +531,134 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	const providerDiagnostic = (status: number) => [
+		{ type: "pi_messages_response_failure", details: { version: 1, status } },
+	];
+	for (const status of [429, 503]) {
+		it(`accepts a correlated no-tool provider ${status} failure after confirmed close`, async () => {
+			const f = supervisedFixture(false, {
+				assistantMessages: [
+					{ stopReason: "error", diagnostics: providerDiagnostic(status) },
+				],
+			});
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			expect(result).toMatchObject({
+				report: null,
+				exitCode: 0,
+				terminationConfirmed: true,
+				retryableProviderFailure: {
+					version: 1,
+					kind: status === 429 ? "provider_rate_limited" : "provider_transient",
+				},
+			});
+			expect(result.startupIdentity?.model.id).toBe("fixed-model");
+			expect(existsSync(importEnvironment(f.log).agentDir)).toBe(false);
+		});
+	}
+	for (const envelopeTamper of [
+		"wrong-correlation",
+		"duplicate",
+		"extra",
+		"invalid-kind",
+		"assistant-answer",
+	] as const) {
+		it(`refuses retry authority from a ${envelopeTamper} envelope`, async () => {
+			const f = supervisedFixture(false, {
+				envelopeTamper,
+				assistantMessages: [
+					{ stopReason: "error", diagnostics: providerDiagnostic(429) },
+				],
+			});
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			roots.push(importEnvironment(f.log).agentDir);
+			expect(result.report).toBeNull();
+			expect(result.retryableProviderFailure).toBeUndefined();
+		});
+	}
+	for (const options of [
+		{
+			assistantMessages: [
+				{ stopReason: "error", errorMessage: "429 quota 503 unavailable" },
+			],
+		},
+		{
+			assistantMessages: [
+				{ stopReason: "error", diagnostics: providerDiagnostic(401) },
+			],
+		},
+		{
+			assistantMessages: [
+				{ stopReason: "aborted", diagnostics: providerDiagnostic(429) },
+			],
+		},
+		{
+			toolEvent: true,
+			assistantMessages: [
+				{ stopReason: "error", diagnostics: providerDiagnostic(429) },
+			],
+		},
+		{
+			assistantMessages: [
+				{ stopReason: "toolUse" },
+				{ stopReason: "error", diagnostics: providerDiagnostic(429) },
+			],
+		},
+	]) {
+		it(`does not retry unknown, auth, aborted or post-tool failures: ${JSON.stringify(options)}`, async () => {
+			const f = supervisedFixture(false, options);
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			roots.push(importEnvironment(f.log).agentDir);
+			expect(result.report).toBeNull();
+			expect(result.retryableProviderFailure).toBeUndefined();
+			expect(result.exitCode).toBe(1);
+		});
+	}
+	it("reauthenticates an eligible fallback after real worker failure and returns its observed identity", async () => {
+		const f = supervisedFixture(false, {
+			assistantMessagesByModel: {
+				"fixed-model": [
+					{ stopReason: "error", diagnostics: providerDiagnostic(429) },
+				],
+				"fallback-model": [{ stopReason: "stop", text: report }],
+			},
+		});
+		Object.assign(
+			f.config,
+			selectIndependentReviewerModels(
+				["fixture/fixed-model", "fixture/fallback-model"],
+				[{ provider: "fixture", id: "author" }],
+			),
+		);
+		vi.mocked(f.ctx.modelRegistry.find).mockImplementation(((
+			provider: string,
+			id: string,
+		) => ({ ...f.request.model, provider, id })) as never);
+		const execution = createReviewerExecution({
+			getPromptsDir: () =>
+				fileURLToPath(new URL("../src/pr-gate/prompts", import.meta.url)),
+			bindHostSpawner: f.launcher,
+			failureDirectory: f.root,
+		});
+		const result = await execution.runAttempt(
+			{
+				...f.attempt,
+				diff: "owned fixture diff",
+				testPlan: "owned fixture plan",
+			},
+			f.ctx,
+		);
+		expect(result.report?.status).toBe("PASS");
+		expect(result.startupIdentity?.model).toEqual({
+			provider: "fixture",
+			id: "fallback-model",
+		});
+		expect(f.resolveAuth).toHaveBeenCalledTimes(2);
+		expect(f.spawnProcess).toHaveBeenCalledTimes(2);
+		expect(readFileSync(f.log, "utf8").match(/prompt\n/g)).toHaveLength(2);
+	});
 	it("sends the exact budgeted literal prompt through private worker IPC", async () => {
 		const f = supervisedFixture();
 		f.spawnProcess.mockImplementation((...args) => {
@@ -1046,7 +1212,10 @@ describe("fixed SDK worker with owned fabricated modules", () => {
 		it(`requires a nonempty terminal answer (${messages.length} messages)`, async () => {
 			const f = fixture({ assistantMessages: messages });
 			const result = await launch(f.request);
-			expect(result.code).toBe(1);
+			expect(result.code).toBe(messages.length ? 0 : 1);
+			expect(result.stdout).not.toContain('"type":"message_end"');
+			if (messages.length)
+				expect(result.stdout).toContain('"kind":"empty_terminal"');
 		});
 	}
 
