@@ -1,4 +1,3 @@
-import { createValidationManifest, createValidationReceiptObserver } from "../src/pr-gate/required-validation.ts";
 // Optional installed-SDK contract. Uses the real worker/SDK with fabricated
 // credentials, extensions and provider HTTP responses. No live model or PASS token.
 // Run with PI_REVIEWER_SDK_ROOT=/trusted/pi-coding-agent node --test this-file.mjs
@@ -17,6 +16,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+	createValidationManifest,
+	createValidationReceiptObserver,
+} from "../src/pr-gate/required-validation.ts";
 
 const temporary = realpathSync(
 	process.platform === "win32" ? tmpdir() : "/tmp",
@@ -52,10 +55,15 @@ const report =
 
 for (const scenario of [
 	{ name: "completion" },
-  { name: "required-proof", proof:"pass" },
-  { name: "required-proof-missing", proof:"missing" },
-  { name: "required-proof-node-phase-failed", proof:"phase-failed" },
-  { name: "required-proof-provider-retry", proof:"retry", status:429, kind:"provider_rate_limited" },
+	{ name: "required-proof", proof: "pass" },
+	{ name: "required-proof-missing", proof: "missing" },
+	{ name: "required-proof-node-phase-failed", proof: "phase-failed" },
+	{
+		name: "required-proof-provider-retry",
+		proof: "retry",
+		status: 429,
+		kind: "provider_rate_limited",
+	},
 	{ name: "rate-limit", status: 429, kind: "provider_rate_limited" },
 	{ name: "unavailable", status: 503, kind: "provider_transient" },
 	{ name: "unauthorised", status: 401 },
@@ -189,9 +197,23 @@ for (const scenario of [
 				task: "Run the simulated SDK contract.",
 				systemPrompt: "Fixed SDK contract prompt.",
 			};
-			const manifest = scenario.proof ? createValidationManifest({runId:"00000000-0000-4000-8000-000000000001",headSha:"a".repeat(40),checkoutRoot:cwd}, [{tool:"run_node_test",params:{cwd,paths:[],prebuild:"tsc",timeoutMs:1000}}]) : undefined;
-      packet.requiredValidation = manifest;
-      const result = await new Promise((resolve, reject) => {
+			const manifest = scenario.proof
+				? createValidationManifest(
+						{
+							runId: "00000000-0000-4000-8000-000000000001",
+							headSha: "a".repeat(40),
+							checkoutRoot: cwd,
+						},
+						[
+							{
+								tool: "run_node_test",
+								params: { cwd, paths: [], prebuild: "tsc", timeoutMs: 1000 },
+							},
+						],
+					)
+				: undefined;
+			packet.requiredValidation = manifest;
+			const result = await new Promise((resolve, reject) => {
 				const child = fork(worker, [], {
 					execArgv: ["--experimental-strip-types", "--import", preload],
 					cwd,
@@ -234,19 +256,46 @@ for (const scenario of [
 				.trim()
 				.split("\n")
 				.map((line) => JSON.parse(line));
-			assert.equal(events.length, scenario.status && !scenario.kind ? 1 : manifest && !scenario.status ? 3 : 2);
+			assert.equal(
+				events.length,
+				scenario.status && !scenario.kind
+					? 1
+					: manifest && !scenario.status
+						? 3
+						: 2,
+			);
 			assert.equal(events[0].sdkVersion, metadata.version);
 			assert.equal(events[0].resourcePolicy, "closed-sdk-v1");
 			assert.deepEqual(events[0].tools.sort(), tools);
 			if (manifest) {
-        const observer = createValidationReceiptObserver(manifest, packet.correlationId);
-        for (const event of events) observer.observe(event, event !== events[0]);
-        observer.close();
-        const reconciled = observer.finish({terminationConfirmed:true,exitCode:result.code,exitSignal:null,aborted:false,timedOut:false,outputOverflowed:false,remainingMs:1});
-        if (scenario.status) assert.equal(reconciled.retry,true);
-        else assert.equal(reconciled.validation.status, scenario.proof === "missing" ? "NOT_RUN" : scenario.proof === "phase-failed" ? "FAIL" : "PASS");
-      }
-      if (scenario.status) {
+				const observer = createValidationReceiptObserver(
+					manifest,
+					packet.correlationId,
+				);
+				for (const event of events)
+					observer.observe(event, event !== events[0]);
+				observer.close();
+				const reconciled = observer.finish({
+					terminationConfirmed: true,
+					exitCode: result.code,
+					exitSignal: null,
+					aborted: false,
+					timedOut: false,
+					outputOverflowed: false,
+					remainingMs: 1,
+				});
+				if (scenario.status) assert.equal(reconciled.retry, true);
+				else
+					assert.equal(
+						reconciled.validation.status,
+						scenario.proof === "missing"
+							? "NOT_RUN"
+							: scenario.proof === "phase-failed"
+								? "FAIL"
+								: "PASS",
+					);
+			}
+			if (scenario.status) {
 				assert.ok(!result.stdout.includes("## Review Report"));
 				if (scenario.kind)
 					assert.deepEqual(events[1], {
@@ -260,8 +309,8 @@ for (const scenario of [
 				return;
 			}
 			const answer = events.at(-1);
-      if (manifest) assert.equal(events[1].type,"reviewer_validation_receipt");
-      assert.equal(answer.type, "message_end");
+			if (manifest) assert.equal(events[1].type, "reviewer_validation_receipt");
+			assert.equal(answer.type, "message_end");
 			assert.equal(answer.message.stopReason, "stop");
 			assert.ok(
 				answer.message.content.some(
