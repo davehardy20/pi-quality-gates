@@ -51,6 +51,39 @@ const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
 	it.each([
+		[{ include: ["**/*"] }, false],
+		[{ include: [".hidden/**/*"] }, true],
+		[{ include: [".hidden/**/*"], exclude: ["**/*"] }, false],
+		[{ files: [".hidden/a.test.ts"], include: [], exclude: ["**/*"] }, true],
+	] as const)(
+		"matches TypeScript's hidden include/exclude semantics %j",
+		(selection, included) => {
+			const root = fixture();
+			const file = ".hidden/a.test.ts";
+			put(root, file, "export {};");
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { rootDir: ".", outDir: "build" },
+					...selection,
+				}),
+			);
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.fileNames.includes(path.join(root, file))).toBe(included);
+			if (included)
+				expect(mapCompiledNodeTest(root, root, file)).toBe(
+					"build/.hidden/a.test.js",
+				);
+			else
+				expect(() => mapCompiledNodeTest(root, root, file)).toThrow(/excluded/);
+		},
+	);
+	it.each([
 		[{ checkJs: true }, true],
 		[{ checkJs: true, allowJs: false }, false],
 		[{ checkJs: false }, false],

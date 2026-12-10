@@ -213,7 +213,7 @@ function selectedBy(
 	declared: Declared | undefined,
 	defaults?: string[],
 	defaultDirectory = root,
-	literal = false,
+	kind: "files" | "include" | "exclude" = "include",
 ): boolean {
 	const patterns = declared?.value ?? defaults;
 	if (!Array.isArray(patterns) || patterns.length > 64)
@@ -235,7 +235,7 @@ function selectedBy(
 			const target = path.resolve(directory, pattern);
 			if (!inside(root, target))
 				throw new Error("Node compiler selection escapes the repository.");
-			if (literal) {
+			if (kind === "files") {
 				if (/[*?]/.test(pattern))
 					throw new Error("Node compiler files must be literal.");
 				return path.resolve(source) === target;
@@ -252,7 +252,7 @@ function selectedBy(
 					? normalized
 					: `${normalized}/**/*`;
 			return new Minimatch(selection, {
-				dot: true,
+				dot: kind === "exclude",
 				nobrace: true,
 				noext: true,
 				nocomment: true,
@@ -356,7 +356,7 @@ export function mapCompiledNodeTest(
 	if (inside(outDir, source))
 		throw new Error("Node test is outside the proven compiler source scope.");
 	const explicitlyListed = config.files
-		? selectedBy(root, source, config.files, undefined, packageRoot, true)
+		? selectedBy(root, source, config.files, undefined, packageRoot, "files")
 		: false;
 	const included = selectedBy(
 		root,
@@ -371,6 +371,7 @@ export function mapCompiledNodeTest(
 		config.exclude,
 		["node_modules", "bower_components", "jspm_packages"],
 		packageRoot,
+		"exclude",
 	);
 	const compilerInput = explicitlyListed || (included && !excluded);
 	const allowJs =
