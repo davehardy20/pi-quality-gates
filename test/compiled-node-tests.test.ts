@@ -251,6 +251,38 @@ describe("static compiled Node review plans", () => {
 			/bounds/,
 		);
 	});
+	it("refuses linked config declarations whose logical and canonical directories differ", () => {
+		const root = fixture();
+		const packageRoot = path.join(root, "packages/host");
+		put(
+			root,
+			"shared/deep/base.json",
+			JSON.stringify({
+				compilerOptions: {
+					rootDir: "../..",
+					outDir: "../../packages/host/build",
+				},
+				include: ["../../packages/host/test/**/*"],
+			}),
+		);
+		put(root, "packages/host/test/a.test.ts");
+		fs.symlinkSync(
+			path.join(root, "shared/deep/base.json"),
+			path.join(packageRoot, "alias.json"),
+		);
+		put(root, "packages/host/tsconfig.json", '{"extends":"./alias.json"}');
+		expect(() =>
+			mapCompiledNodeTest(root, packageRoot, "test/a.test.ts"),
+		).toThrow(/Symlinked.*config/);
+	});
+	it("refuses test-source aliases rather than guessing another emitted filename", () => {
+		const root = fixture();
+		put(root, "test/actual.ts", "export {};");
+		fs.symlinkSync("actual.ts", path.join(root, "test/alias.test.ts"));
+		expect(() => mapCompiledNodeTest(root, root, "test/alias.test.ts")).toThrow(
+			/Symlinked.*sources/,
+		);
+	});
 	it("does not follow an output-directory link outside the repository", () => {
 		const root = fixture();
 		const outside = fixture();

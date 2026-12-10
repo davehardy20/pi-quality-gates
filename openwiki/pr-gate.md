@@ -776,7 +776,8 @@ relative `extends` chain. Root/output and selection paths resolve relative to
 the configuration declaring them. Shared captured repository inputs/configs
 are supported; runtime and auxiliary output paths must remain in the selected
 package. Unknown emit mappings, escaping paths, project references, no emit,
-declaration-only output, combined bundles and unsupported script grammar refuse
+declaration-only output, combined bundles, linked compiler configurations/test
+sources and unsupported script grammar refuse
 with a reason. Repository scripts/configuration are never evaluated by planning.
 The compiler invocation remains the existing trusted bare `tsc`, without flags
 or an alternate project option.

@@ -147,6 +147,10 @@ function configChain(
 	seen = new Set<string>(),
 ): Config {
 	const real = fs.realpathSync(entry);
+	// TypeScript resolves relative options at the logical config pathname.
+	// Following a link here would silently use a different declaring directory.
+	if (real !== path.resolve(entry))
+		throw new Error("Symlinked Node compiler configurations are unsupported.");
 	if (seen.size >= MAX_DEPTH || seen.has(real))
 		throw new Error("Node compiler inheritance is cyclic or exceeds bounds.");
 	seen.add(real);
@@ -333,7 +337,10 @@ export function mapCompiledNodeTest(
 			);
 	const rootDir = directoryOption(root, options.rootDir, "rootDir");
 	const outDir = directoryOption(root, options.outDir, "outDir");
-	const source = fs.realpathSync(path.join(packageRoot, file));
+	const logicalSource = path.resolve(packageRoot, file);
+	const source = fs.realpathSync(logicalSource);
+	if (source !== logicalSource)
+		throw new Error("Symlinked Node test sources have no proven emit mapping.");
 	if (!inside(rootDir, source) || source === rootDir || inside(outDir, source))
 		throw new Error("Node test is outside the proven compiler source scope.");
 	const explicitlyListed = config.files
