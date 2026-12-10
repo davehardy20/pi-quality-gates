@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	hasCompiledNodeTests,
@@ -254,27 +255,60 @@ describe("static compiled Node review plans", () => {
 	it("refuses linked config declarations whose logical and canonical directories differ", () => {
 		const root = fixture();
 		const packageRoot = path.join(root, "packages/host");
+		const physical = path.join(root, "shared/deep/deeper/base.json");
 		put(
 			root,
-			"shared/deep/base.json",
+			"shared/deep/deeper/base.json",
 			JSON.stringify({
 				compilerOptions: {
-					rootDir: "../..",
-					outDir: "../../packages/host/build",
+					rootDir: "../../..",
+					outDir: "../../../packages/host/build",
 				},
-				include: ["../../packages/host/test/**/*"],
 			}),
 		);
 		put(root, "packages/host/test/a.test.ts");
-		fs.symlinkSync(
-			path.join(root, "shared/deep/base.json"),
-			path.join(packageRoot, "alias.json"),
+		const entry = path.join(packageRoot, "tsconfig.json");
+		put(
+			root,
+			"packages/host/tsconfig.json",
+			JSON.stringify({
+				extends: "../../shared/deep/deeper/base.json",
+				include: ["test/**/*"],
+			}),
 		);
-		put(root, "packages/host/tsconfig.json", '{"extends":"./alias.json"}');
+		// Direct inheritance is valid and package-contained. The old mapper
+		// incorrectly used this same directory when reached through an alias.
+		expect(mapCompiledNodeTest(root, packageRoot, "test/a.test.ts")).toBe(
+			"build/packages/host/test/a.test.js",
+		);
+		fs.symlinkSync(physical, path.join(packageRoot, "alias.json"));
+		put(
+			root,
+			"packages/host/tsconfig.json",
+			JSON.stringify({ extends: "./alias.json", include: ["test/**/*"] }),
+		);
+		const actual = ts.getParsedCommandLineOfConfigFile(
+			entry,
+			{},
+			{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+		);
+		expect(actual?.fileNames).toEqual([
+			path.join(packageRoot, "test/a.test.ts"),
+		]);
+		expect(actual?.options.outDir).toBe(
+			path.resolve(packageRoot, "../../../packages/host/build"),
+		);
+		expect(actual?.options.outDir).not.toBe(path.join(packageRoot, "build"));
+		expect(
+			path
+				.relative(root, actual?.options.outDir ?? "")
+				.startsWith(`..${path.sep}`),
+		).toBe(true);
 		expect(() =>
 			mapCompiledNodeTest(root, packageRoot, "test/a.test.ts"),
 		).toThrow(/Symlinked.*config/);
 	});
+
 	it("refuses test-source aliases rather than guessing another emitted filename", () => {
 		const root = fixture();
 		put(root, "test/actual.ts", "export {};");
