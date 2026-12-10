@@ -517,24 +517,27 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		expect(result.report).toBeNull();
 		expect(result.startupIdentity).toBeUndefined();
 	});
-	it("accepts SDK 1.7.0 through parent validation and closed worker startup", async () => {
-		const f = supervisedFixture(false, { sdkVersion: "1.7.0" });
-		const result = await f.run();
-		if (result.sidecarPath) roots.push(result.sidecarPath);
-		expect(result.stderr).not.toContain("refused");
-		expect(result.report?.status).toBe("PASS");
-		expect(result.terminationConfirmed).toBe(true);
-		expect(result.startupIdentity?.resourcePolicy).toBe("closed-sdk-v1");
-		expect(result.startupIdentity).toMatchObject({
-			version: 2,
-			sdkVersion: "1.7.0",
-			model: { provider: "fixture", id: "fixed-model" },
-		});
-		expect(f.resolveAuth).toHaveBeenCalledOnce();
-		expect(f.spawnProcess).toHaveBeenCalledOnce();
-	});
+	it.each(["1.3.0", "1.7.0", "1.9.0"])(
+		"accepts SDK %s through parent validation and closed worker startup",
+		async (sdkVersion) => {
+			const f = supervisedFixture(false, { sdkVersion });
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			expect(result.stderr).not.toContain("refused");
+			expect(result.report?.status).toBe("PASS");
+			expect(result.terminationConfirmed).toBe(true);
+			expect(result.startupIdentity?.resourcePolicy).toBe("closed-sdk-v1");
+			expect(result.startupIdentity).toMatchObject({
+				version: 2,
+				sdkVersion,
+				model: { provider: "fixture", id: "fixed-model" },
+			});
+			expect(f.resolveAuth).toHaveBeenCalledOnce();
+			expect(f.spawnProcess).toHaveBeenCalledOnce();
+		},
+	);
 
-	for (const sdkVersion of ["1.3.1", "1.7.1", "2.0.0"]) {
+	for (const sdkVersion of ["1.3.1", "1.7.1", "1.8.0", "1.9.1", "2.0.0"]) {
 		it(`rejects unsupported SDK ${sdkVersion} before credentials or spawn`, async () => {
 			const f = supervisedFixture(false, { sdkVersion });
 			const result = await f.run();

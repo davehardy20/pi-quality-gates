@@ -115,17 +115,17 @@ This bundle previously shipped an auto-triggering post-turn reviewer. It has
 been retired in favour of explicit `/pr-review` and governed Seeds closeout
 review requests. `/pr-review` prepares a PR diff and runs the configured
 reviewer bridge to produce the `## Review Report`, stamping a PASS token before
-publishing. The default host bridge runs a fixed SDK worker against Pi 1.3.0 or
-1.7.0 with explicit in-memory settings, sessions and resources, rather than starting the
-ambient Pi CLI and discovered global extensions. The selected provider's resolved
+publishing. The default host bridge runs a fixed SDK worker against Pi 1.3.0,
+1.7.0 or 1.9.0 with explicit in-memory settings, sessions and resources, rather
+than starting the ambient Pi CLI and discovered global extensions. The selected provider's resolved
 credential travels over private IPC, never arguments, environment or files. Set
 `PI_PR_REVIEW_BRIDGE=orchestrator` to route the review through a host-side
 orchestrate `verifier`/`pr-review` child when a trusted execution-deadline
 adapter is available (no container is involved on either bridge).
 There is no separate reviewer config file; PR review uses built-in diff limits
 and the reviewer tool policy. The SDK entry requires the trusted installed
-Pi 1.3.0 or 1.7.0 runtime and user-scoped safe validation tools. It supports builtin HTTPS
-providers and refuses unsupported SDK versions, missing tools or custom native
+Pi 1.3.0, 1.7.0 or 1.9.0 runtime and user-scoped safe validation tools. It supports
+builtin HTTPS providers and refuses unsupported SDK versions, missing tools or custom native
 provider implementations rather than falling back to the CLI. OAuth access tokens
 are borrowed from the parent; expired tokens cannot refresh inside the reviewer.
 See [SDK reviewer limits](openwiki/pr-gate.md#reviewer-engine).
@@ -309,8 +309,24 @@ npm run build
 ## Dependency compatibility
 
 Node.js 22.19 or newer is required. Development SDK packages are pinned to the
-already-supported Pi 1.7.0 API; this does not update the globally installed Pi
-runtime or widen the reviewer's admitted SDK versions.
+Pi 1.7.0 API. The reviewer admits exact SDK versions 1.3.0, 1.7.0 and 1.9.0;
+other versions (including 1.8.0) remain unsupported. This does not update the
+globally installed Pi runtime.
+
+To check a trusted SDK installation in isolation, run:
+
+```bash
+PI_REVIEWER_SDK_ROOT=/absolute/path/to/pi-coding-agent npm run test:sdk-compat
+```
+
+This optional contract uses the actual SDK and reviewer worker with fabricated
+credentials and simulated provider responses. It checks authentication,
+completion, the exact restricted tool set, rejected execution outside the review
+checkout, and exclusion of ambient extensions/context. It makes no live provider
+request and stamps no review token. After upgrading directly to Pi 1.9.0 and
+fully restarting Pi, run `/pr-review` to confirm a live review with your provider
+and installed safe tools. General extension compatibility needs separate smoke
+testing.
 
 The dependency audit is a required CI check (`npm run audit`). Scoped npm
 overrides replace vulnerable pins in Pi/MCP (cross-spawn and Minimatch), Stryker

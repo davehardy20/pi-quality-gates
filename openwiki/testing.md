@@ -18,7 +18,7 @@ npm run audit       # npm audit --audit-level=high — enforced in CI when a loc
 
 Formatting/linting is via Biome **2.6.6** (exact package pin and matching `/biome.json` schema); the `npm run lint` script runs `biome check src test`, checking the whole `src`/`test` trees — the same scope CI checks. PR-review Biome validation is not this gate: review proposes `run_biome` over the existing changed supported JS/TS/JSON/JSONC files, scoped by the repository's own Biome `files.includes` (see [Biome scope in PR-review validation](review-biome-scope.md)). Required typechecking stays whole-project per discovered `tsconfig.json`. Keep a PATH-installed Biome on the same version when using it for post-turn checks to avoid contradictory formatting results.
 
-Runtime: Node **>=22.19.0** (`package.json` engines). Development dependencies pin `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` at exact **1.7.0**; the reviewer SDK admission list accepts exact 1.3.0 or 1.7.0 installations (see [PR Gate](pr-gate.md)). `package.json` also carries npm `overrides` (cross-spawn, minimatch, katex, qs) to keep the audit graph clean — CI enforces `npm run audit` when a lockfile is present, so keep overrides in sync with any dependency bump.
+Runtime: Node **>=22.19.0** (`package.json` engines). Development dependencies pin `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` at exact **1.7.0**; the reviewer SDK admission list accepts exact 1.3.0, 1.7.0 or 1.9.0 installations (see [PR Gate](pr-gate.md)). `package.json` also carries npm `overrides` (cross-spawn, minimatch, katex, qs) to keep the audit graph clean — CI enforces `npm run audit` when a lockfile is present, so keep overrides in sync with any dependency bump.
 
 Markdown formatting stays with markdownlint; Biome's new Markdown formatter is disabled so it does not rewrite review templates. Preserve the lockfile's existing two-space indentation when updating dependencies. Biome treats lockfiles as protected files and cannot format them, even with an explicit path or formatter override.
 
@@ -26,9 +26,31 @@ Markdown formatting stays with markdownlint; Biome's new Markdown formatter is d
 
 `test/reviewer-sdk-auth-check.test.ts` runs the contract script against fabricated SDK modules only; ordinary Vitest never imports an installed SDK for this coverage.
 
-`scripts/reviewer-sdk-auth-check.mjs` is a separate, optional check of a trusted installed SDK **1.3.0 or 1.7.0**. Obtain explicit approval before running `node --test scripts/reviewer-sdk-auth-check.mjs`; `PI_REVIEWER_SDK_ROOT` can select another trusted installation. It clears ambient credential variables, supplies fabricated in-memory keys, disables catalog refresh/networking, and scans its private temporary directory while keys are bound and after removal. Scan limits or symlinks fail closed. It creates no reviewer session or PASS token and requests no model stream.
+`scripts/reviewer-sdk-auth-check.mjs` is a separate, optional check of a trusted installed SDK **1.3.0, 1.7.0 or 1.9.0**. Obtain explicit approval before running `node --test scripts/reviewer-sdk-auth-check.mjs`; `PI_REVIEWER_SDK_ROOT` can select another trusted installation. It clears ambient credential variables, supplies fabricated in-memory keys, disables catalog refresh/networking, and scans its private temporary directory while keys are bound and after removal. Scan limits or symlinks fail closed. It creates no reviewer session or PASS token and requests no model stream.
 
 These are bounded persistence checkpoints, not proof against transient writes or an OS sandbox. They do not establish live-provider compatibility, startup-canary admission or Gondolin acceptance. The installed-SDK command is not part of normal CI and requires separate authorization.
+
+### Optional SDK session compatibility contract
+
+`scripts/reviewer-sdk-compat-check.mjs` runs the production SDK worker against a
+trusted installed SDK, with inert safe-tool/context-policy fixtures and an
+OpenAI-compatible simulated provider transport. `npm run test:sdk-compat` runs
+both optional SDK contracts; select the installation with
+`PI_REVIEWER_SDK_ROOT=/absolute/path/to/pi-coding-agent`. Authorization to test an
+SDK upgrade covers these isolated checks; they are not part of ordinary Vitest
+or CI runs.
+
+The child receives no ambient credentials or HOME, uses private settings and
+sessions, and refuses real socket connections. The simulated provider asserts
+the exact twelve advertised tools (no implicit `api`, discovery, edit or shell
+tools), no discovered AGENTS context, successful read/safe-tool execution,
+rejection of a safe-tool call outside the captured root, and rejection of a
+hallucinated `bash` call. It then returns a fixed report through the real SDK's
+stream/event lifecycle and checks successful worker completion and the exact
+reported SDK version. A poison project extension and discarded safe-tools
+lifecycle hook detect ambient loading. No real safe command, provider request or
+PASS-token stamping occurs. Live provider/installed-extension smoke tests remain
+separate; the held startup harness remains unchanged.
 
 ## Framework
 
