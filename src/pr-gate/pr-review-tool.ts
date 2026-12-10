@@ -145,7 +145,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 				};
 			}
 			if (params.operation === "cancel") {
-				const result = coordinator.cancelReview(params.runId);
+				const result = coordinator.cancelReview(params.runId?.trim());
 				return {
 					content: [{ type: "text", text: result.message }],
 					details: {
