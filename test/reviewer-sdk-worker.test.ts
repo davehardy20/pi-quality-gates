@@ -103,6 +103,8 @@ function fixture(
 			| "invalid-kind"
 			| "assistant-answer";
 		toolEvent?: boolean;
+		pendingValidation?: boolean;
+		pendingPrompt?: boolean;
 		assistantMessagesByModel?: Record<
 			string,
 			{
@@ -270,7 +272,9 @@ function fixture(
 					{ resolvedPath: paths[0], tools: new Map(${JSON.stringify(fixtureSafeTools)}.filter(name => !${Boolean(options.missingRunner)} || name !== ${JSON.stringify(options.missingRunner === "run_ruff" ? "run_ruff" : "run_node_test")}).map(name => [name, { definition: {
 						name,
 						parameters: { type: "object", properties: ${options.selectedConfig === "unavailable" ? "{}" : '{ config: { type: "string" } }'} },
-						execute: async () => ({ details: {
+						execute: async () => {
+						${options.pendingValidation ? 'process.stdout.write(JSON.stringify({ type: "fixture_validation_started" }) + "\\n"); await new Promise(() => {});' : ""}
+						return ({ details: {
 							toolName: name, cwd: ${JSON.stringify(workspace)},
 							command: ${JSON.stringify(options.selectedConfig === "mismatch" ? "vitest run test.test.ts" : "vitest run --reporter=verbose --config config.ts test.test.ts")},
 							exitCode: 0, success: true, timedOut: false, aborted: false, spawnError: false,
@@ -315,7 +319,7 @@ function fixture(
 											reportSha256: "a".repeat(64),
 										},
 							)},
-						} }),
+						} }); },
 					} }])) },
 					{ path: paths[1], resolvedPath: paths[1], sourceInfo: {}, handlers: new Map([["context", [async event => ({ messages: event.messages })]]]), tools: new Map(), commands: new Map(), flags: new Map(), shortcuts: new Map(), messageRenderers: new Map() }
 				] };
@@ -358,6 +362,7 @@ function fixture(
 							const auth = await options.modelRuntime.getAuth(options.model);
 							if (auth?.auth.apiKey !== options.modelRuntime.key) throw Error("request authentication missing");
 							${throwAt("prompt")}
+							${options.pendingPrompt ? 'process.stdout.write(JSON.stringify({ type: "fixture_prompt_started" }) + "\\n"); await new Promise(() => {});' : ""}
 							${options.toolEvent ? 'listener({ type: "tool_execution_start", toolName: "read" });' : ""}
 							${options.selectedConfig && !["not-run", "unavailable"].includes(options.selectedConfig) ? `await options.customTools.find(tool => tool.name === "run_vitest").execute("selected-config", { cwd: ${JSON.stringify(workspace)}, config: "config.ts", paths: ["test.test.ts"], timeoutMs: 1000 });` : ""}
 							${options.readPath === undefined ? "" : `await options.customTools.find(tool => tool.name === ${JSON.stringify(options.readTool ?? "read")}).execute("fixture-call", { path: ${JSON.stringify(options.readPath)} });`}
@@ -511,12 +516,13 @@ function supervisedFixture(
 			spawnProcess: spawnProcess as unknown as typeof spawn,
 		},
 	);
-	const run = () =>
+	const run = (signal?: AbortSignal) =>
 		launcher(ctx, attempt)(
 			f.request.task,
 			f.request.systemPrompt,
 			config,
 			f.request.cwd,
+			signal,
 		);
 	return {
 		...f,
@@ -531,6 +537,54 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("cancels while borrowed authentication is pending without spawning or waiting for credentials", async () => {
+		const f = supervisedFixture();
+		const controller = new AbortController();
+		let entered: () => void = () => {};
+		const authenticating = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		f.resolveAuth.mockImplementation(async () => {
+			entered();
+			return await new Promise(() => {});
+		});
+		const pending = f.run(controller.signal);
+		await authenticating;
+		controller.abort();
+		const result = await pending;
+		expect(result.report).toBeNull();
+		expect(result.retryableProviderFailure).toBeUndefined();
+		expect(f.spawnProcess).not.toHaveBeenCalled();
+	});
+	for (const stage of ["prompt", "validation"] as const) {
+		it(`cancels an actual worker during ${stage} and confirms close before returning`, async () => {
+			const f = supervisedFixture(
+				false,
+				stage === "prompt"
+					? { pendingPrompt: true }
+					: { pendingValidation: true, selectedConfig: "pass" },
+			);
+			const controller = new AbortController();
+			let observed = false;
+			f.spawnProcess.mockImplementation((...args) => {
+				const child = spawn(...args);
+				child.stdout?.on("data", (chunk) => {
+					if (String(chunk).includes(`fixture_${stage}_started`)) {
+						observed = true;
+						controller.abort();
+					}
+				});
+				return child;
+			});
+			const result = await f.run(controller.signal);
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			roots.push(importEnvironment(f.log).agentDir);
+			expect(observed).toBe(true);
+			expect(result.report).toBeNull();
+			expect(result.retryableProviderFailure).toBeUndefined();
+			expect(result.terminationConfirmed).toBe(true);
+		});
+	}
 	const providerDiagnostic = (status: number) => [
 		{ type: "pi_messages_response_failure", details: { version: 1, status } },
 	];

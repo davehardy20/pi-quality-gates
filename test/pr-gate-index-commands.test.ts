@@ -87,6 +87,48 @@ function createMockContext(
 }
 
 describe("pr-gate command registration", () => {
+	it("reports active host work and cancels it through the separate slash command", async () => {
+		const { pi, commands, messages } = createMockPi();
+		let complete: (result: unknown) => void = () => {};
+		const dispatch = vi.fn(
+			() =>
+				new Promise<never>((resolve) => {
+					complete = resolve as never;
+				}),
+		);
+		prGateExtension(pi, {
+			createPrReviewDispatch: () => ({ dispatch }),
+			resolveHeadSha: () => "a".repeat(40),
+		});
+		const ctx = createMockContext();
+		await commands.get("pr-review")?.handler("base", ctx);
+		await commands.get("pr-review-status")?.handler("", ctx);
+		expect(messages.at(-1)?.content).toContain("Active PR review:");
+		expect(messages.at(-1)?.content).not.toContain(
+			"Pending /pr-review requests: none",
+		);
+		expect(messages.at(-1)?.details?.reviewState).toMatchObject({
+			active: { headSha: "a".repeat(40), baseRef: "base", phase: "preparing" },
+		});
+		await commands.get("pr-review-cancel")?.handler("", ctx);
+		expect(messages.at(-1)?.details?.status).toBe("cancelling");
+		complete({
+			report: null,
+			stamped: true,
+			blocked: false,
+			escalated: false,
+			message: "late",
+		});
+		await Promise.resolve();
+		await commands.get("pr-review-status")?.handler("", ctx);
+		expect(messages.at(-1)?.details?.reviewState).toMatchObject({
+			active: null,
+			lastTerminal: { phase: "cancelled" },
+		});
+		expect(
+			messages.some((message) => message.customType === "pr-review-pass"),
+		).toBe(false);
+	});
 	it("retains bounded runtime evidence in completion and status without another review", async () => {
 		const { pi, commands, messages } = createMockPi();
 		const runtimeReceipt = createReviewerRuntimeReceipt(

@@ -23,7 +23,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { PrGateState } from "./index.js";
-import type { ReviewCoordinator } from "./review-coordinator.js";
+import type {
+	ReviewCoordinator,
+	ReviewRunSnapshot,
+} from "./review-coordinator.js";
 
 /** Tool result details — compact structured kickoff state for the LLM/UI. */
 export interface PrReviewToolDetails {
@@ -36,10 +39,23 @@ export interface PrReviewToolDetails {
 	tokenCount: number;
 	/** Epoch ms when the background dispatch kicked off (set iff started). */
 	startedAt?: number;
+	runId?: string;
+	run?: ReviewRunSnapshot;
 }
 
 /** TypeBox input schema: an optional base ref for an intentional re-review. */
 export const PrReviewToolParams = Type.Object({
+	operation: Type.Optional(
+		Type.Union([Type.Literal("start"), Type.Literal("cancel")]),
+	),
+	runId: Type.Optional(
+		Type.String({
+			minLength: 1,
+			maxLength: 128,
+			description:
+				"Optional active run identity for cancellation; prevents cancelling a successor.",
+		}),
+	),
 	baseRef: Type.Optional(
 		Type.String({
 			description:
@@ -68,7 +84,11 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 	parameters: typeof PrReviewToolParams;
 	execute: (
 		toolCallId: string,
-		params: { baseRef?: string },
+		params: {
+			baseRef?: string;
+			operation?: "start" | "cancel";
+			runId?: string;
+		},
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: ExtensionContext,
@@ -79,7 +99,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		name: "pr_review",
 		label: "PR Review",
 		description:
-			"Request a PR review for the current HEAD via the configured reviewer bridge (default host; orchestrator verifier child via PI_PR_REVIEW_BRIDGE=orchestrator — runs on the host, not in a container) to obtain the PASS token required by the PR gate before git_safe push / gh_safe pr_create. Asynchronous: returns kickoff state; the review completes in the background and emits a pr-review-pass message. Never publishes.",
+			"Request a PR review for the current HEAD via the configured reviewer bridge (default host; orchestrator verifier child via PI_PR_REVIEW_BRIDGE=orchestrator — runs on the host, not in a container) to obtain the PASS token required by the PR gate before git_safe push / gh_safe pr_create. Asynchronous: returns kickoff state; the review completes in the background and emits a pr-review-pass message. Use operation=cancel with optional runId to stop an active review and wait for cleanup. Never publishes.",
 		promptSnippet:
 			"pr_review — request a PR review for the current HEAD via the configured reviewer bridge (default host); required to obtain the PASS token before git_safe push / gh_safe pr_create. Returns kickoff state; wait for the pr-review-pass message before publishing.",
 		promptGuidelines: [
@@ -94,10 +114,51 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		async execute(
 			_toolCallId,
 			params,
-			_signal,
+			signal,
 			_onUpdate,
 			ctx: ExtensionContext,
 		): Promise<AgentToolResult<PrReviewToolDetails>> {
+			if (
+				signal?.aborted ||
+				(params.operation && !["start", "cancel"].includes(params.operation)) ||
+				(params.operation === "cancel" && params.baseRef !== undefined) ||
+				(params.operation !== "cancel" && params.runId !== undefined) ||
+				(params.runId !== undefined &&
+					(typeof params.runId !== "string" ||
+						!params.runId.trim() ||
+						params.runId.length > 128))
+			) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: "PR review request cancelled or invalid: use start with optional baseRef, or cancel with optional runId.",
+						},
+					],
+					details: {
+						status: "blocked",
+						headSha: "",
+						started: false,
+						gateEnabled: state.config.enabled,
+						tokenCount: state.tokens.size,
+					},
+				};
+			}
+			if (params.operation === "cancel") {
+				const result = coordinator.cancelReview(params.runId?.trim());
+				return {
+					content: [{ type: "text", text: result.message }],
+					details: {
+						status: result.status,
+						headSha: result.run?.headSha ?? "",
+						started: false,
+						gateEnabled: state.config.enabled,
+						tokenCount: state.tokens.size,
+						runId: result.run?.runId,
+						run: result.run ?? undefined,
+					},
+				};
+			}
 			const baseRef =
 				typeof params?.baseRef === "string" && params.baseRef.trim()
 					? params.baseRef.trim()
@@ -108,6 +169,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 				state,
 				baseRef,
 				origin: "tool",
+				signal,
 			});
 
 			const details: PrReviewToolDetails = {
@@ -118,6 +180,8 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 				gateEnabled: result.gateEnabled,
 				tokenCount: result.tokenCount,
 				startedAt: result.startedAt,
+				runId: result.runId,
+				run: result.run,
 			};
 
 			return {

@@ -239,6 +239,12 @@ export interface PrReviewDispatchInput {
 	pi: ExtensionAPI;
 	baseRef?: string;
 	isReReview?: boolean;
+	/** Coordinator capture prevents admission/dispatch HEAD drift. */
+	capturedHeadSha?: string;
+	onProgress?: (progress: {
+		phase: "preparing" | "reviewing";
+		baseRef?: string;
+	}) => void;
 	/**
 	 * Abort signal owned by the coordinator. When aborted (e.g. session
 	 * shutdown) the in-flight host child is killed and the result is never
@@ -612,6 +618,7 @@ export function createPrReviewDispatch(
 			isAncestor: deps.verifyAncestry ?? verifyGitAncestry,
 			log,
 		});
+		input.onProgress?.({ phase: "preparing", baseRef });
 
 		const unfilteredChangedFiles = await deps.listChangedFiles(cwd, baseRef);
 		if (unfilteredChangedFiles.length === 0) {
@@ -736,6 +743,7 @@ export function createPrReviewDispatch(
 			);
 		if (deadline.remainingMs() <= 0) return reviewDeadlineExceeded(deadline);
 
+		input.onProgress?.({ phase: "reviewing", baseRef });
 		const result = await deps.reviewerExecution.runAttempt(
 			{
 				task,
@@ -777,7 +785,10 @@ export function createPrReviewDispatch(
 		const { ctx, state } = input;
 
 		const headSha = deps.getHeadSha(ctx.cwd);
-		if (!headSha) {
+		if (
+			!headSha ||
+			(input.capturedHeadSha && input.capturedHeadSha !== headSha)
+		) {
 			return {
 				report: null,
 				stamped: false,
@@ -800,6 +811,14 @@ export function createPrReviewDispatch(
 
 		// An intentional re-review supersedes every earlier decision for this HEAD.
 		if (input.isReReview) state.tokens.invalidate(headSha);
+		if (input.signal?.aborted)
+			return {
+				report: null,
+				stamped: false,
+				escalated: false,
+				blocked: true,
+				message: "PR review was cancelled before preparation.",
+			};
 
 		if (!isLinterClean(ctx)) {
 			return {

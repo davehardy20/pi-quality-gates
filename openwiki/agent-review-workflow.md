@@ -306,3 +306,27 @@ verified test execution, on the exact HEAD.
    mutation or publishing.
 8. PASS requires verified test execution; missing/failed tests →
    `CANNOT_REVIEW` → blocked.
+
+
+## Status and cancellation
+
+Both bridges share one coordinator run. `/pr-review-status` (also `/pr-review status`)
+shows its UUID, captured HEAD, effective base when known, start/elapsed time and
+phase. Preparation and review/validation phases are coarse lifecycle observations,
+not provider token progress. Status details expose `reviewState` v1 with `active`
+and one `lastTerminal` record; a new start or shutdown clears the old terminal.
+No prompts, raw arguments, credentials or model output appear in this snapshot.
+
+Use `/pr-review-cancel [runId]` or `pr_review` with `operation: "cancel"` and an
+optional `runId`. Supplying an identity prevents an old request cancelling a
+successor. Cancellation immediately aborts the run and revokes its PASS token;
+its slot remains occupied until dispatch and worker cleanup settle. Repeated
+cancellation is idempotent. The terminal `pr-review-cancelled` message is passive
+and does not wake a model. Normal completion still resumes the parent agent.
+A cancelled run cannot announce or retain PASS, including late worker results.
+
+Tool `operation` defaults to `start`; `baseRef` belongs only to start and `runId`
+only to cancel. A tool call already aborted before admission does no HEAD lookup,
+checkout, authentication or spawn. Once started, the background review has its
+own lifetime; completing the kickoff tool call does not cancel it. Existing
+`/pr-review [baseRef]` grammar is unchanged.

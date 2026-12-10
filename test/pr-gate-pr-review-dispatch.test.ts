@@ -207,6 +207,26 @@ function createInput(
 }
 
 describe("pr-review dispatch", () => {
+	it("refuses coordinator HEAD drift before scope, worktree validation or reviewer invocation", async () => {
+		const runAttempt = vi.fn(async () => runtimeResultFixture());
+		const listChangedFiles = vi.fn(async () => ["fixture.ts"]);
+		const isWorktreeClean = vi.fn(() => true);
+		const dispatch = createPrReviewDispatch({
+			...createTestDeps(makePassReport()),
+			reviewerExecution: { runAttempt },
+			listChangedFiles,
+			isWorktreeClean,
+		});
+		const result = await dispatch.dispatch(
+			createInput(createMockPi(), { capturedHeadSha: "b".repeat(40) }),
+		);
+		expect(result.blocked).toBe(true);
+		expect(result.stamped).toBe(false);
+		expect(runAttempt).not.toHaveBeenCalled();
+		expect(listChangedFiles).not.toHaveBeenCalled();
+		expect(isWorktreeClean).not.toHaveBeenCalled();
+	});
+
 	it.each(["missing", "oversized", "malformed"])(
 		"does not change PASS authorization for %s diagnostic observations",
 		async (kind) => {
