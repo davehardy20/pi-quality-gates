@@ -760,3 +760,43 @@ return even when the HEAD already has a token.
 | `src/pr-gate/pr-review-tool.ts` | Agent-callable `pr_review` custom tool definition |
 | `src/pr-gate/prompts/system.md` | Reviewer system prompt |
 | `src/pr-gate/prompts/task-template.md` | Reviewer task template |
+
+### Compiled Node test planning
+
+For a package whose test script has the bounded literal shape
+`tsc && node --test ...`, targeted TypeScript tests map through the package's
+`tsconfig.json` to emitted JavaScript paths and `prebuild: "tsc"`. The safe runner
+compiles in the owned review checkout before resolving fresh output. Source
+files remain the keys for trusted timeout overrides. Explicit source loaders
+and ordinary direct JavaScript projects keep their existing behavior; a `tsx`
+dev dependency alone does not add a loader to compiled output.
+JavaScript stays direct when JavaScript emit is disabled, or when it lies
+outside explicit `rootDir` (an import that pulled it into emit would fail the
+required prebuild). With JavaScript emit enabled, root-selected inputs map to
+output; other JS inside `rootDir` refuses as ambiguous, including shadowed
+siblings. Imports can add compiler inputs beyond `files`/`include` roots;
+this static planner does not resolve a module graph. Tests already inside the
+output directory are refused.
+Only a runner owning a changed test needs its prebuild script inspected, so an
+unused root script cannot block independently configured workspace tests.
+
+This is static JSONC inspection, including a bounded repository-contained
+relative `extends` chain. Root/output and selection paths resolve relative to
+the configuration declaring them. Shared captured repository inputs/configs
+are supported; runtime and auxiliary output paths must remain in the selected
+package. Unknown emit mappings, escaping paths, project references, no emit,
+declaration-only output, combined bundles, null file-selection fields, linked compiler configurations/test
+sources and unsupported script grammar refuse
+with a reason. Repository scripts/configuration are never evaluated by planning.
+Wildcard selection uses a bounded TypeScript-style component matcher rather
+than generic globs: hidden/minified files, implicit dependency directories,
+literal exceptions, exclusion prefixes and sibling extension priority are
+checked against compiler parser oracles. One shared plan budget bounds wildcard
+work; exhaustion and invalid trailing recursive includes refuse before review.
+The compiler invocation remains the existing trusted bare `tsc`, without flags
+or an alternate project option.
+
+Filename targeting remains conservative. This feature does not promise a broad
+Node suite for every source/helper change; reviewers must inspect relevant test
+coverage as the discovery guidance already requests. A generated file path or
+passing typecheck is not proof of complete semantic test coverage.

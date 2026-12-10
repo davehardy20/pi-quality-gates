@@ -5,6 +5,11 @@ import {
 	type ReviewValidationPolicy,
 } from "../shared/review-validation-policy.js";
 import { scopeBiomeValidation } from "./biome-validation-scope.js";
+import {
+	hasCompiledNodeTests,
+	mapCompiledNodeTest,
+} from "./compiled-node-tests.js";
+import { createCompilerSelectionBudget } from "./compiler-selection.js";
 import { routeVitestTests } from "./vitest-routing.js";
 import { discoverWorkspaceValidationProjects } from "./workspace-validation.js";
 
@@ -50,6 +55,9 @@ export interface RecommendedTestCommand {
 	import?: string;
 	/** Trusted pytest literal or the planner-generated complement. */
 	keyword?: string;
+	prebuild?: "tsc";
+	/** Repository-relative original source key for trusted per-file budgets. */
+	sourceFile?: string;
 }
 
 export interface TestExecutionPlan {
@@ -371,6 +379,7 @@ function formatRunnerCommand(cmd: RecommendedTestCommand): string {
 		...(cmd.config ? { config: cmd.config } : {}),
 		...(cmd.args.length > 0 ? { paths: cmd.args } : {}),
 		...(cmd.import ? { import: cmd.import } : {}),
+		...(cmd.prebuild ? { prebuild: cmd.prebuild } : {}),
 		...(cmd.keyword ? { keyword: cmd.keyword } : {}),
 		timeoutMs: cmd.timeoutMs ?? REVIEW_VALIDATION_TIMEOUT_MS,
 	};
@@ -423,7 +432,8 @@ export function recommendTestCommands(
 		// Trusted budgets are keyed by repository-relative paths, even when
 		// the runner's cwd and test paths are workspace-local.
 		const budgetFile =
-			call.cwd && call.args.length === 1
+			call.sourceFile ??
+			(call.cwd && call.args.length === 1
 				? path
 						.relative(
 							fs.realpathSync(cwd),
@@ -431,7 +441,7 @@ export function recommendTestCommands(
 						)
 						.split(path.sep)
 						.join("/")
-				: call.args[0];
+				: call.args[0]);
 		const timeoutMs =
 			call.scope === "targeted" && call.args.length === 1
 				? (overrides?.[budgetFile] ?? policy.defaultTimeoutMs)
@@ -489,6 +499,7 @@ function buildTestCommands(
 
 	switch (ecosystem) {
 		case "typescript": {
+			const compilerSelectionBudget = createCompilerSelectionBudget();
 			const workspace = discoverWorkspaceValidationProjects(cwd);
 			const packageDirs = [...workspace.packages].sort(
 				(a, b) => b.length - a.length,
@@ -538,16 +549,27 @@ function buildTestCommands(
 						other.packageCwd === test.packageCwd &&
 						/\.(?:ts|tsx|mts|cts)$/.test(other.file),
 				);
+				const compiled =
+					test.framework === "node-test" &&
+					hasCompiledNodeTests(test.packageCwd);
 				const loader =
 					test.framework === "node-test"
-						? detectNodeTestLoader(test.packageCwd, hasTsTests)
+						? detectNodeTestLoader(test.packageCwd, hasTsTests && !compiled)
 						: undefined;
-				const file = test.runnerDir
+				const source = test.runnerDir
 					? path
 							.relative(test.packageCwd, path.join(workspace.root, test.file))
 							.split(path.sep)
 							.join("/")
 					: test.file;
+				const file = compiled
+					? mapCompiledNodeTest(
+							workspace.root,
+							test.packageCwd,
+							source,
+							compilerSelectionBudget,
+						)
+					: source;
 				const route = routing.routes.get(test.file);
 				const cmdArgs = loader
 					? ["--import", loader, file]
@@ -557,11 +579,15 @@ function buildTestCommands(
 					args: [file],
 					command: command(testRunner, [
 						...(test.runnerDir ? ["--cwd", test.packageCwd] : []),
+						...(compiled ? ["--prebuild", "tsc"] : []),
 						...cmdArgs,
 					]),
 					scope: "targeted",
 					...(test.runnerDir ? { cwd: test.packageCwd } : {}),
 					...(loader ? { import: loader } : {}),
+					...(compiled
+						? { prebuild: "tsc" as const, sourceFile: test.file }
+						: {}),
 					...route,
 				});
 			}
@@ -596,13 +622,19 @@ function buildTestCommands(
 				});
 			}
 			const framework = detectTypeScriptTestFramework(cwd);
+			const rootCompiled =
+				changedTests.some(
+					(test) => !test.runnerDir && test.framework === "node-test",
+				) && hasCompiledNodeTests(cwd);
 			const loader =
 				framework === "node-test"
 					? detectNodeTestLoader(
 							cwd,
 							changedTests.some(
 								(test) =>
-									!test.runnerDir && /\.(?:ts|tsx|mts|cts)$/.test(test.file),
+									!rootCompiled &&
+									!test.runnerDir &&
+									/\.(?:ts|tsx|mts|cts)$/.test(test.file),
 							),
 						)
 					: undefined;
