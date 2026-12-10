@@ -57,7 +57,7 @@ export interface SdkObservedStartupIdentity {
   correlationId: string;
   resourcePolicy: "closed-sdk-v1";
   sdkRoot: string;
-  sdkVersion: "1.3.0" | "1.7.0";
+  sdkVersion: "1.3.0" | "1.7.0" | "1.9.0";
   model: { provider: string; id: string };
   hashes: Record<string, string>;
   nodeSha256: string;
