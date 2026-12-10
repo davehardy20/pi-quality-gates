@@ -269,3 +269,11 @@ fabricated trusted tool ports, without an SDK, credentials, provider or command
 execution. There are no production callers or PASS-token effects yet. See
 [the inactive proof foundation](required-validation-proof.md) for its trust
 boundary, bounds and the separate activation requirements.
+
+### Inactive orchestrator validation callbacks
+
+`npx vitest run test/orchestrator-validation-contract.test.ts` exercises the
+private callback/epoch and bounded teardown helpers with inert owner ports.
+They have no production callers in this prerequisite; this does not complete
+required-validation delivery or claim external-runtime compatibility. See
+[the private contract](orchestrator-validation-contract.md).

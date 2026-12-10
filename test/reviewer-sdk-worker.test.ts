@@ -18,6 +18,10 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
 import {
+	createValidationManifest,
+	type ValidationManifest,
+} from "../src/pr-gate/required-validation.js";
+import {
 	createReviewerExecution,
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
@@ -80,6 +84,8 @@ function externalCode() {
 function fixture(
 	options: {
 		sdkVersion?: string;
+		requiredProof?: boolean;
+		proofTamper?: "drop" | "duplicate" | "foreign" | "after-answer";
 		injectedExtension?: boolean;
 		selectedConfig?:
 			| "pass"
@@ -202,7 +208,27 @@ function fixture(
 			};`
 					: ""
 			}
-			note("import-environment:" + JSON.stringify({ agentDir: process.env.PI_CODING_AGENT_DIR ?? null, temporaryRoot: tmpdir(), offline: process.env.PI_OFFLINE ?? null, cwd: process.cwd(), home: process.env.HOME ?? null }));
+			${
+				options.proofTamper
+					? `
+      const rawProofWrite = process.stdout.write.bind(process.stdout);
+      let heldProof;
+      process.stdout.write = (chunk, ...args) => {
+        try {
+          const event = JSON.parse(String(chunk));
+          if (event.type === "reviewer_validation_receipt") {
+            if (${JSON.stringify(options.proofTamper)} === "drop") return true;
+            if (${JSON.stringify(options.proofTamper)} === "duplicate") rawProofWrite(chunk);
+            if (${JSON.stringify(options.proofTamper)} === "foreign") { event.planDigest = "f".repeat(64); chunk = JSON.stringify(event) + "\\n"; }
+            if (${JSON.stringify(options.proofTamper)} === "after-answer") { heldProof = chunk; return true; }
+          }
+          if (event.type === "message_end" && heldProof) {rawProofWrite(chunk); return rawProofWrite(heldProof);}
+        } catch {}
+        return rawProofWrite(chunk, ...args);
+      };`
+					: ""
+			}
+      note("import-environment:" + JSON.stringify({ agentDir: process.env.PI_CODING_AGENT_DIR ?? null, temporaryRoot: tmpdir(), offline: process.env.PI_OFFLINE ?? null, cwd: process.cwd(), home: process.env.HOME ?? null }));
 			${
 				options.socketProbe
 					? `
@@ -394,6 +420,7 @@ function fixture(
 		"export default function fixedGuardFixtureOnly() {}",
 	);
 	const request = {
+		requiredValidation: undefined as ValidationManifest | undefined,
 		version: 1,
 		correlationId: "00000000-0000-4000-8000-000000000000",
 		remainingMs: 10_000,
@@ -433,6 +460,22 @@ function fixture(
 				}
 			: {}),
 	};
+	if (options.requiredProof)
+		request.requiredValidation = createValidationManifest(
+			{
+				runId: "00000000-0000-4000-8000-000000000001",
+				headSha: "a".repeat(40),
+				checkoutRoot: workspace,
+			},
+			options.selectedConfig
+				? [{ tool: "run_vitest", params: request.requiredVitestCalls?.[0] }]
+				: [
+						{
+							tool: "run_typecheck",
+							params: { cwd: workspace, timeoutMs: 1000 },
+						},
+					],
+		);
 	return { root, log, request };
 }
 
@@ -501,6 +544,7 @@ function supervisedFixture(
 		cwd: f.request.cwd,
 		config,
 		requiredVitestCalls: f.request.requiredVitestCalls,
+		requiredValidation: f.request.requiredValidation,
 	};
 	const spawnProcess = vi.fn(spawn);
 	const launcher = createSdkReviewerLauncher(
@@ -537,6 +581,19 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("prepares future required-proof fixture metadata without starting an SDK", () => {
+		const f = fixture({ requiredProof: true, selectedConfig: "pass" });
+		expect(f.request.requiredValidation?.calls[0].request).toEqual({
+			tool: "run_vitest",
+			params: {
+				cwd: f.request.cwd,
+				timeoutMs: 1000,
+				paths: ["test.test.ts"],
+				config: "config.ts",
+			},
+		});
+		expect(existsSync(f.log)).toBe(false);
+	});
 	it("cancels while borrowed authentication is pending without spawning or waiting for credentials", async () => {
 		const f = supervisedFixture();
 		const controller = new AbortController();
