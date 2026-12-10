@@ -334,6 +334,10 @@ export function createReviewCoordinator(
 					"PR review gate: session is shutting down; review unavailable.",
 				);
 			try {
+				const headSha = deps.resolveHeadSha(ctx.cwd);
+				base = { ...base, headSha };
+				// Explicit re-review revokes the requested HEAD even when another run owns the slot.
+				if (baseRef && headSha) state.tokens.invalidate(headSha);
 				if (active)
 					return {
 						...base,
@@ -346,8 +350,6 @@ export function createReviewCoordinator(
 						runId: active.snapshot.runId,
 						run: snapshot(active),
 					};
-				const headSha = deps.resolveHeadSha(ctx.cwd);
-				base = { ...base, headSha };
 				if (!state.config.enabled)
 					return {
 						...base,
@@ -356,7 +358,6 @@ export function createReviewCoordinator(
 							"PR gate is disabled. Reviews are not required; publication is not gated.",
 						started: false,
 					};
-				if (baseRef && headSha) state.tokens.invalidate(headSha);
 				if (!isLinterClean(ctx))
 					return blocked(
 						"PR review gate: post-turn linter is not clean. Run /post-turn-linter-run and wait for a clean status before requesting a review.",

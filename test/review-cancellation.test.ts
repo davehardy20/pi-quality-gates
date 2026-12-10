@@ -148,6 +148,26 @@ describe("session-owned PR review cancellation and status", () => {
 			});
 		}
 	}
+	it("an explicit re-review revokes another HEAD token even while a different run owns the slot", async () => {
+		const f = fixture();
+		const active = f.start();
+		const other = "b".repeat(40);
+		f.resolveHeadSha.mockReturnValue(other);
+		f.state.tokens.stampPass({ sha: other, reportStatus: "PASS", passedAt: 1 });
+		const requested = f.coordinator.startReview({
+			ctx: f.ctx,
+			state: f.state,
+			origin: "command",
+			baseRef: "master",
+		});
+		expect(requested.status).toBe("in-progress");
+		expect(f.dispatch).toHaveBeenCalledOnce();
+		expect(f.state.tokens.hasPass(other)).toBe(false);
+		expect(f.coordinator.getStatus().active?.runId).toBe(active.runId);
+		f.coordinator.dispose();
+		f.finish();
+		await flush();
+	});
 	it("old cancellation/completion/progress cannot overwrite a restarted run", async () => {
 		const f = fixture();
 		const first = f.start();
