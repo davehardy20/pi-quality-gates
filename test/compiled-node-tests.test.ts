@@ -50,6 +50,28 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it.each([
+		[{ checkJs: true }, true],
+		[{ checkJs: true, allowJs: false }, false],
+		[{ checkJs: false }, false],
+	] as const)(
+		"uses TypeScript's effective JavaScript input option %j",
+		(options, compiled) => {
+			const root = fixture(options);
+			put(root, "test/check.test.js", "// @ts-nocheck\nexport {};\n");
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(
+				parsed?.fileNames.includes(path.join(root, "test/check.test.js")),
+			).toBe(compiled);
+			expect(mapCompiledNodeTest(root, root, "test/check.test.js")).toBe(
+				compiled ? "build/test/check.test.js" : "test/check.test.js",
+			);
+		},
+	);
 	it("refuses a direct JavaScript test inside compiler output", () => {
 		const root = fixture({ rootDir: "src", outDir: "dist" });
 		put(root, "dist/a.test.mjs");

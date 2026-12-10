@@ -56,11 +56,21 @@ try {
 	// Resolve the already-installed compiler outside every owned fixture.
 	process.env.PATH = `${join(qualityRoot, "node_modules/.bin")}${process.platform === "win32" ? ";" : ":"}${previousPath ?? ""}`;
 	process.env.PI_SAFE_TOOLS_OUTPUT_SIDECAR_DIR = join(root, "sidecars");
-	for (const mode of ["compiled-pass", "compiled-fail", "direct-js"]) {
+	for (const mode of [
+		"compiled-pass",
+		"compiled-fail",
+		"direct-js",
+		"check-js",
+	]) {
 		const failure = mode === "compiled-fail";
 		const direct = mode === "direct-js";
+		const checkJs = mode === "check-js";
 		const source = join(root, mode);
-		const testFile = direct ? "test/a.test.mjs" : "test/a.test.ts";
+		const testFile = direct
+			? "test/a.test.mjs"
+			: checkJs
+				? "test/a.test.js"
+				: "test/a.test.ts";
 		const outputFile = direct ? "build/value.js" : "build/test/a.test.js";
 		mkdirSync(join(source, "test"), { recursive: true });
 		writeFileSync(
@@ -81,17 +91,24 @@ try {
 					target: "ES2022",
 					types: [],
 					noEmitOnError: true,
+					...(checkJs ? { checkJs: true } : {}),
 				},
-				include: direct ? ["value.ts"] : ["test/**/*"],
+				include: direct
+					? ["value.ts"]
+					: checkJs
+						? ["test/**/*", "value.ts"]
+						: ["test/**/*"],
 			}),
 		);
-		const content = direct
-			? 'import test from "node:test"; import assert from "node:assert/strict"; import {value} from "../build/value.js"; test("direct JS consumes compiled TS", () => assert.equal(value, 42));\n'
-			: failure
-				? 'export const broken: number = "intentional compiler failure";\n'
-				: '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; test("captured emitted test", () => assert.ok(new URL(import.meta.url).pathname.endsWith("/build/test/a.test.js")));\n';
+		const content = checkJs
+			? '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; import {value} from "../value.js"; test("checkJs consumes emitted entry", () => assert.equal(value, 42));\n'
+			: direct
+				? 'import test from "node:test"; import assert from "node:assert/strict"; import {value} from "../build/value.js"; test("direct JS consumes compiled TS", () => assert.equal(value, 42));\n'
+				: failure
+					? 'export const broken: number = "intentional compiler failure";\n'
+					: '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; test("captured emitted test", () => assert.ok(new URL(import.meta.url).pathname.endsWith("/build/test/a.test.js")));\n';
 		writeFileSync(join(source, testFile), content);
-		if (direct)
+		if (direct || checkJs)
 			writeFileSync(join(source, "value.ts"), "export const value = 42;\n");
 		const digest = createHash("sha256").update(content).digest("hex");
 		git(source, ["init", "--quiet"]);
@@ -154,11 +171,13 @@ try {
 			);
 			await captured.assertUnchanged();
 			cases.push({
-				name: direct
-					? "direct-javascript-consumes-captured-emit"
-					: failure
-						? "compiler-failure-prevents-tests"
-						: "fresh-captured-emit-and-test",
+				name: checkJs
+					? "checkjs-implies-compiled-javascript"
+					: direct
+						? "direct-javascript-consumes-captured-emit"
+						: failure
+							? "compiler-failure-prevents-tests"
+							: "fresh-captured-emit-and-test",
 				fixtureHead: head,
 				sourceBuildAbsent: true,
 				capturedOutputExists: existsSync(join(captured.cwd, outputFile)),

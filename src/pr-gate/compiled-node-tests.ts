@@ -373,12 +373,13 @@ export function mapCompiledNodeTest(
 		packageRoot,
 	);
 	const compilerInput = explicitlyListed || (included && !excluded);
+	const allowJs =
+		options.allowJs?.value === undefined
+			? options.checkJs?.value === true
+			: options.allowJs.value === true;
 	// JavaScript tests can import emitted TS modules without being compiler
 	// inputs themselves. Keep their direct entry, with the same tsc prebuild.
-	if (
-		/\.(?:js|mjs|cjs)$/.test(source) &&
-		(options.allowJs?.value !== true || !compilerInput)
-	)
+	if (/\.(?:js|mjs|cjs)$/.test(source) && (!allowJs || !compilerInput))
 		return path.relative(packageRoot, source).split(path.sep).join("/");
 	if (!inside(rootDir, source) || source === rootDir)
 		throw new Error("Node test is outside the proven compiler source scope.");
@@ -398,10 +399,7 @@ export function mapCompiledNodeTest(
 		)
 	)
 		outputExtension = ".js";
-	else if (
-		[".js", ".mjs", ".cjs"].includes(extension) &&
-		options.allowJs?.value === true
-	)
+	else if ([".js", ".mjs", ".cjs"].includes(extension) && allowJs)
 		outputExtension = extension;
 	else
 		throw new Error(
