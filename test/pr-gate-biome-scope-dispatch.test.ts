@@ -84,7 +84,9 @@ describe("Biome scope through review dispatch", () => {
 				omittedLines: 0,
 			}),
 			extractTask: () => "review",
-			reviewerExecution: createFixtureReviewerExecution(runAttempt),
+			reviewerExecution: createFixtureReviewerExecution(runAttempt, {
+				validationCompleted: true,
+			}),
 		});
 		const result = await dispatch.dispatch({
 			ctx: createDispatchContext(root),

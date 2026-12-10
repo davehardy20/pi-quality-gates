@@ -367,14 +367,24 @@ function unavailable(message: string): ReviewerResult {
 	};
 }
 
+import { createValidationManifest } from "./required-validation.js";
+import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
+
 /** Wrap the host bridge once, outside its model retry loop. The caller's real
  * context/auth authority stays intact; only execution paths point to the copy. */
 export function createImmutableReviewerExecution(
 	inner: ReviewerExecution,
+	options: { requiredOnly?: boolean } = {},
 ): ReviewerExecution {
 	return {
 		inspectRepositoryDirectly: inner.inspectRepositoryDirectly,
 		async runAttempt(input, ctx) {
+			if (
+				options.requiredOnly &&
+				!input.requiredValidationRequests?.length &&
+				!input.requiredValidation?.calls.length
+			)
+				return inner.runAttempt(input, ctx);
 			const deadline =
 				input.deadline ?? createReviewDeadline(input.config.timeoutMs);
 			let checkout:
@@ -403,10 +413,30 @@ export function createImmutableReviewerExecution(
 						JSON.stringify(root).slice(1, -1),
 						JSON.stringify(checkout.cwd).slice(1, -1),
 					);
+				const requests =
+					input.requiredValidationRequests ??
+					input.requiredValidation?.calls.map((call) => call.request);
+				const requiredValidation =
+					requests &&
+					createValidationManifest(
+						{
+							runId: input.runId ?? "",
+							headSha: input.headSha ?? "",
+							checkoutRoot: checkout.cwd,
+						},
+						requests.map((request) => ({
+							tool: request.tool,
+							params: {
+								...(request.params as Record<string, unknown>),
+								cwd: remap((request.params as { cwd: string }).cwd),
+							},
+						})),
+					);
 				result = await inner.runAttempt(
 					{
 						...input,
 						deadline,
+						requiredValidation,
 						cwd: checkout.cwd,
 						sourceCwd: input.sourceCwd ?? source,
 						testPlan,
@@ -418,12 +448,20 @@ export function createImmutableReviewerExecution(
 					},
 					ctx,
 				);
-				if (result.pid && result.terminationConfirmed !== true)
+				if (
+					result.terminationConfirmed === false ||
+					(result.pid && result.terminationConfirmed !== true)
+				) {
+					const retained = checkout;
+					const eventual =
+						result[PENDING_REVIEW_CLEANUP] ?? new Promise<void>(() => {});
 					return {
 						...result,
 						report: null,
-						rawOutput: `Reviewer PID ${result.pid} termination is unconfirmed; checkout retained at ${checkout.cwd}. No PASS.`,
+						[PENDING_REVIEW_CLEANUP]: eventual.then(() => retained.dispose()),
+						rawOutput: `Reviewer termination is unconfirmed; checkout retained at ${checkout.cwd}. Cleanup pending. No PASS.`,
 					};
+				}
 				await checkout.assertUnchanged();
 			} catch (error) {
 				result = unavailable(

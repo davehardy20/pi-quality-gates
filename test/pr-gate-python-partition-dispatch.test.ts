@@ -121,7 +121,9 @@ function dispatchFixture(
 			omittedLines: 0,
 		}),
 		extractTask: () => "fixture review",
-		reviewerExecution: createFixtureReviewerExecution(runAttempt),
+		reviewerExecution: createFixtureReviewerExecution(runAttempt, {
+			validationCompleted: true,
+		}),
 	});
 	return {
 		runAttempt,

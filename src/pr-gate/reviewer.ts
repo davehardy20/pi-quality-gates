@@ -22,6 +22,7 @@ import { type DiffFilterOptions, gatherDiff } from "../shared/review-scope.js";
 import { hasFindingsAboveThreshold } from "../shared/review-severity.js";
 import type { DiffCoverage, ReviewReport } from "../shared/review-types.js";
 import { isEligibleReviewerModel } from "../shared/reviewer-model-policy.js";
+import type { ValidationManifest } from "./required-validation.js";
 import type { RequiredVitestCall } from "./reviewer-closed-session.js";
 import {
   ReviewerFailureOutputError,
@@ -32,6 +33,10 @@ import {
   type RetryableProviderFailure,
 } from "./reviewer-provider-failure.js";
 import type { ReviewerRuntimeReceipt } from "./reviewer-runtime-receipt.js";
+import {
+  type OwnedReviewState,
+  PENDING_REVIEW_CLEANUP,
+} from "./validation-runtime.js";
 
 // Re-export shared primitives for backwards compatibility
 export type { ReviewConfig } from "../shared/review-config.js";
@@ -71,7 +76,7 @@ export interface SdkObservedStartupIdentity {
   tools: string[];
 }
 
-export interface ReviewerResult {
+export interface ReviewerResult extends OwnedReviewState {
   /** Accepted fixed-worker observation; never inferred from diagnostic prose. */
   retryableProviderFailure?: RetryableProviderFailure;
   /** Parent-bound diagnostic observations, never an authorization source. */
@@ -115,6 +120,10 @@ export interface ReviewerProcessLaunch {
 // ── Constants ────────────────────────────────────────────────────────────────
 
 export interface ReviewerAttemptInput {
+  /** Owner-generated coordinator identity; standalone injected callers may omit. */
+  runId?: string;
+  requiredValidation?: ValidationManifest;
+  requiredValidationRequests?: readonly { tool: string; params: unknown }[];
   /** Original repository authority when execution uses an owned captured checkout. */
   sourceCwd?: string;
   task: string;
@@ -435,7 +444,13 @@ export function createReviewerExecution(
         };
       }
       if (deadline.remainingMs() <= 0) return reviewDeadlineExceeded(deadline);
-      if (input.requiredVitestCalls?.length && !deps.bindHostSpawner) {
+      if (
+        (input.requiredValidationRequests?.length &&
+          !input.requiredValidation) ||
+        ((input.requiredValidation?.calls.length ||
+          input.requiredVitestCalls?.length) &&
+          !deps.bindHostSpawner)
+      ) {
         return {
           report: null,
           rawOutput: "",
@@ -873,6 +888,10 @@ export async function spawnReviewer(
       let terminationRequested = false;
       let settled = false;
       let processError = false;
+      let actualClose!: () => void;
+      const eventualClose = new Promise<void>((done) => {
+        actualClose = done;
+      });
       let timeoutId: ReturnType<typeof setTimeout>;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       let exitWaitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -941,6 +960,9 @@ export async function spawnReviewer(
               command: commandStr,
               sidecarPath: tmpDir,
               terminationConfirmed: false,
+              [PENDING_REVIEW_CLEANUP]: eventualClose.then(async () => {
+                await fs.promises.rm(tmpDir, { recursive: true, force: true });
+              }),
               ...(proc.pid ? { pid: proc.pid } : {}),
             });
           }, 5000);
@@ -996,6 +1018,7 @@ export async function spawnReviewer(
 
       proc.on("close", async (code, closedSignal) => {
         exited = true;
+        actualClose();
         cleanupControlState();
         if (settled) return;
         settled = true;

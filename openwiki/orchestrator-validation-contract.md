@@ -1,4 +1,4 @@
-# Private orchestrator validation contract (inactive)
+# Historical inactive validation prerequisite
 
 `orchestrator-validation.ts`, `validation-runtime.ts` and `validation-plan.ts` are private prerequisites
 for required-validation activation. They have no production importers in this

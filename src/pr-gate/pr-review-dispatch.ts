@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -55,6 +56,12 @@ import {
 	formatTestExecutionPlan,
 	recommendTestCommands,
 } from "./test-execution.js";
+import { planValidationRequests } from "./validation-plan.js";
+import {
+	matchesRequiredValidationProof,
+	type OwnedReviewState,
+	PENDING_REVIEW_CLEANUP,
+} from "./validation-runtime.js";
 
 /**
  * Resolve per-repo extra instructions for the host reviewer bridge, applying
@@ -149,6 +156,8 @@ function realpathOrUndefined(filePath: string): string | undefined {
 }
 
 export interface PrReviewDispatchDeps {
+	/** Explicit inert/standalone owner mode; production coordinator always supplies runId. */
+	standaloneMode?: boolean;
 	getHeadSha: (cwd: string) => string;
 	/**
 	 * Whether the worktree has no uncommitted tracked changes vs HEAD. The host
@@ -226,6 +235,7 @@ export interface PrReviewDispatchDeps {
 }
 
 export interface PrReviewDispatchInput {
+	runId?: string;
 	ctx: ExtensionContext;
 	state: {
 		tokens: PassTokenStore;
@@ -253,7 +263,7 @@ export interface PrReviewDispatchInput {
 	signal?: AbortSignal;
 }
 
-export interface PrReviewDispatchResult {
+export interface PrReviewDispatchResult extends OwnedReviewState {
 	/** Bounded host observations; never consulted by PASS authorization. */
 	runtimeReceipt?: ReviewerRuntimeReceipt;
 	report: ReviewReport | null;
@@ -663,6 +673,14 @@ export function createPrReviewDispatch(
 		const blockedCall = plan.runnerCommands.find((call) => call.blockedReason);
 		const planningBlocker = plan.blockedReason ?? blockedCall?.blockedReason;
 		if (planningBlocker) throw new Error(planningBlocker);
+		const runId = input.runId ?? (deps.standaloneMode ? randomUUID() : "");
+		if (!runId)
+			throw new Error("PR review requires the coordinator run identity.");
+		const requiredValidationRequests = planValidationRequests(
+			plan.runnerCommands,
+			cwd,
+			policy.defaultTimeoutMs,
+		);
 		const requiredVitestCalls = plan.runnerCommands.flatMap((call) =>
 			call.tool === "run_vitest" && call.config
 				? [
@@ -747,6 +765,8 @@ export function createPrReviewDispatch(
 		const result = await deps.reviewerExecution.runAttempt(
 			{
 				task,
+				runId,
+				requiredValidationRequests,
 				files: changedFiles,
 				cwd,
 				config: reviewConfig,
@@ -766,9 +786,20 @@ export function createPrReviewDispatch(
 		// A bridge must not turn a late/timeout report into PASS evidence.
 		if (deadline.remainingMs() <= 0)
 			return reviewDeadlineExceeded(deadline, result);
+		const requiredProofAccepted = matchesRequiredValidationProof(result, {
+			runId,
+			headSha: reviewedHeadSha,
+			requiredCount: plan.runnerCommands.length,
+		});
 		return {
 			...result,
-			report: result.timedOut ? null : result.report,
+			...(!requiredProofAccepted
+				? {
+						stderr:
+							"Required machine-owned validation proof is missing or incomplete (NOT_RUN).",
+					}
+				: {}),
+			report: result.timedOut || !requiredProofAccepted ? null : result.report,
 			runtimeReceipt: createReviewerRuntimeReceipt(
 				result,
 				reviewedHeadSha,
@@ -847,6 +878,16 @@ export function createPrReviewDispatch(
 
 		try {
 			const childOutput = await runPrReview(input, headSha);
+			if (childOutput[PENDING_REVIEW_CLEANUP])
+				return {
+					[PENDING_REVIEW_CLEANUP]: childOutput[PENDING_REVIEW_CLEANUP],
+					report: null,
+					stamped: false,
+					escalated: false,
+					blocked: true,
+					message:
+						"Reviewer cleanup pending: termination is unconfirmed; checkout and review slot retained. No PASS.",
+				};
 			const currentHeadSha = deps.getHeadSha(ctx.cwd);
 			if (currentHeadSha !== headSha) {
 				return {

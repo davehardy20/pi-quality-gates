@@ -1,3 +1,4 @@
+import { createValidationManifest, createValidationReceiptObserver } from "../src/pr-gate/required-validation.ts";
 // Optional installed-SDK contract. Uses the real worker/SDK with fabricated
 // credentials, extensions and provider HTTP responses. No live model or PASS token.
 // Run with PI_REVIEWER_SDK_ROOT=/trusted/pi-coding-agent node --test this-file.mjs
@@ -51,6 +52,10 @@ const report =
 
 for (const scenario of [
 	{ name: "completion" },
+  { name: "required-proof", proof:"pass" },
+  { name: "required-proof-missing", proof:"missing" },
+  { name: "required-proof-node-phase-failed", proof:"phase-failed" },
+  { name: "required-proof-provider-retry", proof:"retry", status:429, kind:"provider_rate_limited" },
 	{ name: "rate-limit", status: 429, kind: "provider_rate_limited" },
 	{ name: "unavailable", status: 503, kind: "provider_transient" },
 	{ name: "unauthorised", status: 401 },
@@ -87,10 +92,10 @@ for (const scenario of [
 			pi.on("session_start", () => { throw Error("safe-tools lifecycle leaked"); });
 			for (const name of ${JSON.stringify(safeTools)}) pi.registerTool({
 				name, label: name, description: "Inert contract tool",
-				parameters: { type: "object", properties: { cwd: { type: "string" } } },
+				parameters: { type: "object", properties: { cwd: { type: "string" }, timeoutMs: {type:"number"}, paths: {type:"array",items:{type:"string"}}, prebuild:{type:"string"} } },
 				async execute(_id, args) {
 					if (args.cwd !== ${JSON.stringify(cwd)}) throw Error("cwd guard bypassed");
-					return { content: [{ type: "text", text: "contract-safe-tool-evidence" }], details: {} };
+					return { content: [{ type: "text", text: "contract-safe-tool-evidence" }], details: {toolName:name,cwd:args.cwd,success:true,exitCode:0,timedOut:false,aborted:false,spawnError:false,validation:{passed:true},requestedTimeoutMs:args.timeoutMs,effectiveTimeoutMs:args.timeoutMs,elapsedMs:1,nodeTestPhases:{version:1,prebuild:{status:${JSON.stringify(scenario.proof === "phase-failed" ? "failed" : "passed")},exitCode:0,timedOut:false,aborted:false,spawnError:false,elapsedMs:1,effectiveTimeoutMs:1000},test:{status:"passed",exitCode:0,timedOut:false,aborted:false,spawnError:false,elapsedMs:1,effectiveTimeoutMs:1000}}} };
 				}
 			});
 		}`,
@@ -127,7 +132,7 @@ for (const scenario of [
 				const steps = [
 					["read", { path: "evidence.txt" }],
 					["run_node_test", { cwd: ${JSON.stringify(root)} }],
-					["run_node_test", { cwd: ${JSON.stringify(cwd)} }],
+					["run_node_test", { cwd: ${JSON.stringify(cwd)}, timeoutMs: ${scenario.proof === "missing" ? 2000 : 1000}, paths:[], prebuild:"tsc" }],
 					["bash", { command: "exit 99" }],
 				];
 				if (turn === 1) assert.match(JSON.stringify(results.at(-1)), /contract-read-evidence/);
@@ -184,7 +189,9 @@ for (const scenario of [
 				task: "Run the simulated SDK contract.",
 				systemPrompt: "Fixed SDK contract prompt.",
 			};
-			const result = await new Promise((resolve, reject) => {
+			const manifest = scenario.proof ? createValidationManifest({runId:"00000000-0000-4000-8000-000000000001",headSha:"a".repeat(40),checkoutRoot:cwd}, [{tool:"run_node_test",params:{cwd,paths:[],prebuild:"tsc",timeoutMs:1000}}]) : undefined;
+      packet.requiredValidation = manifest;
+      const result = await new Promise((resolve, reject) => {
 				const child = fork(worker, [], {
 					execArgv: ["--experimental-strip-types", "--import", preload],
 					cwd,
@@ -227,11 +234,19 @@ for (const scenario of [
 				.trim()
 				.split("\n")
 				.map((line) => JSON.parse(line));
-			assert.equal(events.length, scenario.status && !scenario.kind ? 1 : 2);
+			assert.equal(events.length, scenario.status && !scenario.kind ? 1 : manifest && !scenario.status ? 3 : 2);
 			assert.equal(events[0].sdkVersion, metadata.version);
 			assert.equal(events[0].resourcePolicy, "closed-sdk-v1");
 			assert.deepEqual(events[0].tools.sort(), tools);
-			if (scenario.status) {
+			if (manifest) {
+        const observer = createValidationReceiptObserver(manifest, packet.correlationId);
+        for (const event of events) observer.observe(event, event !== events[0]);
+        observer.close();
+        const reconciled = observer.finish({terminationConfirmed:true,exitCode:result.code,exitSignal:null,aborted:false,timedOut:false,outputOverflowed:false,remainingMs:1});
+        if (scenario.status) assert.equal(reconciled.retry,true);
+        else assert.equal(reconciled.validation.status, scenario.proof === "missing" ? "NOT_RUN" : scenario.proof === "phase-failed" ? "FAIL" : "PASS");
+      }
+      if (scenario.status) {
 				assert.ok(!result.stdout.includes("## Review Report"));
 				if (scenario.kind)
 					assert.deepEqual(events[1], {
@@ -244,10 +259,12 @@ for (const scenario of [
 					});
 				return;
 			}
-			assert.equal(events[1].type, "message_end");
-			assert.equal(events[1].message.stopReason, "stop");
+			const answer = events.at(-1);
+      if (manifest) assert.equal(events[1].type,"reviewer_validation_receipt");
+      assert.equal(answer.type, "message_end");
+			assert.equal(answer.message.stopReason, "stop");
 			assert.ok(
-				events[1].message.content.some(
+				answer.message.content.some(
 					(part) => part.type === "text" && part.text === report,
 				),
 			);

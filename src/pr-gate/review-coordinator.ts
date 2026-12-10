@@ -31,6 +31,7 @@ import {
 	type PrReviewDispatchInput,
 	type PrReviewDispatchResult,
 } from "./pr-review-dispatch.js";
+import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
 
 /**
  * Compact kickoff state returned synchronously by the coordinator. This is
@@ -122,6 +123,7 @@ export interface ReviewRunSnapshot {
 		| "reviewing"
 		| "validating"
 		| "cancelling"
+		| "cleanup-pending"
 		| "completed"
 		| "cancelled"
 		| "failed";
@@ -286,7 +288,8 @@ export function createReviewCoordinator(
 					run: snapshot(active),
 				};
 			const run = active;
-			run.snapshot.phase = "cancelling";
+			if (run.snapshot.phase !== "cleanup-pending")
+				run.snapshot.phase = "cancelling";
 			run.snapshot.lastActivity = "cancellation requested; awaiting cleanup";
 			run.state.tokens.invalidate(run.snapshot.headSha);
 			run.controller.abort(); // Synchronously revoke authority before returning.
@@ -420,6 +423,7 @@ export function createReviewCoordinator(
 							baseRef,
 							isReReview: Boolean(baseRef),
 							capturedHeadSha: headSha,
+							runId: run.snapshot.runId,
 							signal: run.controller.signal,
 							onProgress: (progress) => {
 								if (disposed || active !== run || run.controller.signal.aborted)
@@ -433,6 +437,19 @@ export function createReviewCoordinator(
 									run.snapshot.baseRef = progress.baseRef.slice(0, 256);
 							},
 						});
+						if (result[PENDING_REVIEW_CLEANUP]) {
+							run.state.tokens.invalidate(run.snapshot.headSha);
+							run.snapshot.phase = "cleanup-pending";
+							run.snapshot.lastActivity =
+								"termination unconfirmed; owned cleanup pending";
+							setStatus(
+								run,
+								"PR review: cleanup pending; termination unconfirmed",
+							);
+							await result[PENDING_REVIEW_CLEANUP]?.catch(
+								() => new Promise<void>(() => {}),
+							);
+						}
 						finish(run, result);
 					} catch {
 						finish(run, undefined, true);

@@ -5,6 +5,7 @@ import {
 } from "../src/pr-gate/pr-review-dispatch.js";
 import type { ReviewerExecution } from "../src/pr-gate/reviewer.js";
 import { parseReviewValidationPolicy } from "../src/shared/review-validation-policy.js";
+import { withFixtureValidationEvidence } from "./validation-fixture-result.js";
 
 export const DISPATCH_HEAD_SHA = "a".repeat(40);
 
@@ -31,6 +32,7 @@ export function createDispatchFixture(
 	deps: Partial<PrReviewDispatchDeps> = {},
 ) {
 	return createPrReviewDispatch({
+		standaloneMode: true,
 		getHeadSha: () => DISPATCH_HEAD_SHA,
 		loadReviewValidationPolicy: () => parseReviewValidationPolicy({}),
 		resolveReviewModels: () => ({
@@ -44,7 +46,16 @@ export function createDispatchFixture(
 /** Only fake execution ports belong here; real bridges bypass this factory. */
 export function createFixtureReviewerExecution(
 	runAttempt: ReviewerExecution["runAttempt"],
-	options: Pick<ReviewerExecution, "inspectRepositoryDirectly"> = {},
+	options: Pick<ReviewerExecution, "inspectRepositoryDirectly"> & {
+		validationCompleted?: boolean;
+	} = {},
 ): ReviewerExecution {
-	return { ...options, runAttempt };
+	if (!options.validationCompleted) return { ...options, runAttempt };
+	return {
+		...options,
+		async runAttempt(input, ctx) {
+			const result = await runAttempt(input, ctx);
+			return withFixtureValidationEvidence(input, result);
+		},
+	};
 }

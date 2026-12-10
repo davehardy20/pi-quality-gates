@@ -211,6 +211,7 @@ describe("private required validation manifest", () => {
 		["run_ruff", {}, { paths: ["."] }],
 		["run_vitest", { paths: [] }, { paths: [] }],
 		["run_pytest", {}, { paths: [] }],
+		["run_pytest", { keyword: " unit " }, { paths: [], keyword: "unit" }],
 		["run_cargo_test", {}, {}],
 		[
 			"run_typecheck",

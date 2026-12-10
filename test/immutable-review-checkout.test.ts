@@ -28,7 +28,9 @@ import {
 	createImmutableReviewCheckout,
 	createImmutableReviewerExecution,
 } from "../src/pr-gate/immutable-review-checkout.js";
+import { createPrGateState } from "../src/pr-gate/index.js";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
+import { createReviewCoordinator } from "../src/pr-gate/review-coordinator.js";
 import {
 	checkReviewerPromptBudget,
 	type ReviewerAttemptInput,
@@ -36,7 +38,12 @@ import {
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
 import { createValidationRootGuard } from "../src/pr-gate/reviewer-closed-session.js";
+import { PENDING_REVIEW_CLEANUP } from "../src/pr-gate/validation-runtime.js";
 import { createReviewDeadline } from "../src/shared/review-deadline.js";
+import {
+	createDispatchContext,
+	createDispatchFixture,
+} from "./dispatch-fixtures.js";
 
 const roots: string[] = [];
 const checkouts: Array<{ dispose(): Promise<void> }> = [];
@@ -767,4 +774,87 @@ describe("review validation root", () => {
 		).rejects.toThrow("captured checkout");
 		expect(execute).toHaveBeenCalledTimes(2);
 	});
+});
+
+describe("captured checkout and coordinator held lifetime", () => {
+	for (const mode of ["abort", "timeout"] as const)
+		it(`holds a PID-independent unconfirmed ${mode} until actual close and checkout cleanup`, async () => {
+			const f = fixture();
+			let close!: () => void;
+			const actualClose = new Promise<void>((done) => {
+				close = done;
+			});
+			let captured = "";
+			let entered!: () => void;
+			const ready = new Promise<void>((done) => {
+				entered = done;
+			});
+			const immutable = createImmutableReviewerExecution({
+				async runAttempt(input) {
+					captured = input.cwd;
+					expect(input.requiredValidation?.runId).toBe(input.runId);
+					expect(input.requiredValidation?.checkoutRoot).toBe(captured);
+					entered();
+					return {
+						...pass,
+						report: null,
+						terminationConfirmed: false,
+						timedOut: mode === "timeout",
+						[PENDING_REVIEW_CLEANUP]: actualClose,
+					};
+				},
+			});
+			const dispatch = createDispatchFixture({
+				getHeadSha: () => f.sha,
+				getBaseRef: () => "HEAD",
+				isWorktreeClean: () => true,
+				listChangedFiles: async () => ["source.ts"],
+				applyDiffFilters: async (files) => files,
+				countDiffLines: async () => 1,
+				gatherDiff: async () => ({
+					text: "diff",
+					truncated: false,
+					omittedLines: 0,
+				}),
+				extractTask: () => "Review",
+				reviewerExecution: immutable,
+			});
+			const state = createPrGateState(),
+				pi = { sendMessage: vi.fn(), sendUserMessage: vi.fn() };
+			const coordinator = createReviewCoordinator({
+				pi: pi as never,
+				resolveHeadSha: () => f.sha,
+				dispatch,
+			});
+			const start = () =>
+				coordinator.startReview({
+					ctx: createDispatchContext(f.cwd),
+					state,
+					origin: "tool",
+				});
+			const initial = start();
+			expect(initial.status).toBe("started");
+			await ready;
+			await vi.waitFor(() =>
+				expect(coordinator.getStatus().active?.phase).toBe("cleanup-pending"),
+			);
+			if (mode === "abort") coordinator.cancelReview(initial.runId);
+			expect(start().status).toBe("in-progress");
+			expect(existsSync(captured)).toBe(true);
+			expect(state.tokens.size).toBe(0);
+			expect(
+				pi.sendMessage.mock.calls.some(
+					([message]) => message.customType === "pr-review-pass",
+				),
+			).toBe(false);
+			close();
+			await vi.waitFor(() => expect(coordinator.isInProgress()).toBe(false));
+			expect(existsSync(captured)).toBe(false);
+			expect(state.tokens.size).toBe(0);
+			const terminal = coordinator.getStatus().lastTerminal;
+			expect(terminal?.outcome).toBe(
+				mode === "abort" ? "CANCELLED" : "BLOCKED",
+			);
+			coordinator.dispose();
+		});
 });

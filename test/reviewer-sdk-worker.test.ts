@@ -26,6 +26,7 @@ import {
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
 import { createSdkReviewerLauncher } from "../src/pr-gate/reviewer-sdk-spawn.js";
+import { VALIDATION_EVIDENCE } from "../src/pr-gate/validation-runtime.js";
 import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
 // Fabricated SDK/credentials only. These tests never import the installed SDK,
@@ -593,6 +594,61 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			},
 		});
 		expect(existsSync(f.log)).toBe(false);
+	});
+	it("accepts exact required selected-config completion from supervised worker IPC", async () => {
+		const f = supervisedFixture(false, {
+			requiredProof: true,
+			selectedConfig: "pass",
+		});
+		const result = await f.run();
+		if (result.sidecarPath) roots.push(result.sidecarPath);
+		expect(result.report?.status).toBe("PASS");
+		expect(result[VALIDATION_EVIDENCE]).toMatchObject({
+			runId: f.request.requiredValidation?.runId,
+			validation: { status: "PASS", requiredCount: 1, completedCount: 1 },
+		});
+	});
+	for (const selectedConfig of [
+		undefined,
+		"not-run",
+		"missing-evidence",
+		"wrong-file",
+	] as const)
+		it(`blocks missing native required proof: ${selectedConfig}`, async () => {
+			const f = supervisedFixture(false, {
+				requiredProof: true,
+				selectedConfig,
+			});
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			roots.push(importEnvironment(f.log).agentDir);
+			expect(result.report).toBeNull();
+		});
+	for (const proofTamper of [
+		"drop",
+		"duplicate",
+		"foreign",
+		"after-answer",
+	] as const)
+		it(`refuses ${proofTamper} receipt`, async () => {
+			const f = supervisedFixture(false, {
+				requiredProof: true,
+				selectedConfig: "pass",
+				proofTamper,
+			});
+			const result = await f.run();
+			if (result.sidecarPath) roots.push(result.sidecarPath);
+			roots.push(importEnvironment(f.log).agentDir);
+			expect(result.report).toBeNull();
+			expect(result.retryableProviderFailure).toBeUndefined();
+		});
+	it("refuses a modified manifest before resolving credentials or spawning", async () => {
+		const f = supervisedFixture(false, { requiredProof: true });
+		if (f.attempt.requiredValidation)
+			f.attempt.requiredValidation.planDigest = "f".repeat(64);
+		expect((await f.run()).report).toBeNull();
+		expect(f.resolveAuth).not.toHaveBeenCalled();
+		expect(f.spawnProcess).not.toHaveBeenCalled();
 	});
 	it("cancels while borrowed authentication is pending without spawning or waiting for credentials", async () => {
 		const f = supervisedFixture();

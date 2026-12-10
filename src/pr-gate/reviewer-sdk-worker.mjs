@@ -14,7 +14,12 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { types } from "node:util";
 import {
+	createValidationCollector,
+	createValidationManifest,
+} from "./required-validation.ts";
+import {
 	CLOSED_REVIEWER_SAFE_TOOLS,
+	collectedRequiredFile,
 	createClosedReviewerSession,
 	createValidationRootGuard,
 } from "./reviewer-closed-session.ts";
@@ -300,6 +305,18 @@ async function run(request) {
 		typeof request.model.id !== "string"
 	)
 		fail();
+	const manifest =
+		request.requiredValidation &&
+		createValidationManifest(
+			request.requiredValidation,
+			request.requiredValidation.calls.map((call) => call.request),
+		);
+	if (
+		manifest &&
+		(JSON.stringify(manifest) !== JSON.stringify(request.requiredValidation) ||
+			manifest.checkoutRoot !== cwd)
+	)
+		fail();
 	stage = "validate-auth";
 	if (startupOnly) {
 		if (request.auth !== undefined) fail();
@@ -457,10 +474,29 @@ async function run(request) {
 			)
 		)
 			fail();
+		const collector = manifest?.calls.length
+			? createValidationCollector(manifest, request.correlationId, {
+					verifySelectedVitest: (call, result) =>
+						collectedRequiredFile(result?.details?.vitestCollection, {
+							...call.request.params,
+							root: call.request.params.cwd,
+							identity: call.request.params.paths[0],
+						}),
+				})
+			: undefined;
 		const customTools = [
 			...validatedReadTools(modules.sdk.createReadOnlyTools(cwd), cwd),
-			...createValidationRootGuard(safeTools, cwd),
-		];
+			...createValidationRootGuard(
+				collector ? collector.wrap(safeTools) : safeTools,
+				cwd,
+			),
+		].map((tool) => ({
+			...tool,
+			async execute(...args) {
+				toolExecutionObserved = true;
+				return Reflect.apply(tool.execute, tool, args);
+			},
+		}));
 		const tools = customTools.map((tool) => tool.name);
 		stage = "create-session";
 		reviewer = await createClosedReviewerSession(
@@ -478,7 +514,7 @@ async function run(request) {
 				systemPrompt: request.systemPrompt,
 				tools,
 				customTools,
-				requiredVitestCalls: request.requiredVitestCalls,
+				requiredVitestCalls: manifest ? [] : request.requiredVitestCalls,
 				contextPolicies: [contextPolicy],
 				guard,
 			},
@@ -603,6 +639,7 @@ async function run(request) {
 		}
 		// Emit no intermediate/failed report, and only after prompt and disposal.
 		guard();
+		if (collector) emit(collector.finish());
 		emit(terminalAnswer);
 		secrets = [];
 	} finally {

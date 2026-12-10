@@ -1,6 +1,6 @@
 import type { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
 import { spawnReviewer } from "../src/pr-gate/reviewer.js";
+import { PENDING_REVIEW_CLEANUP } from "../src/pr-gate/validation-runtime.js";
 import { createReviewDeadline } from "../src/shared/review-deadline.js";
 
 const roots: string[] = [];
@@ -334,6 +335,13 @@ describe("host SDK launch through the existing native supervisor", () => {
 			});
 			expect(f.child.kill).toHaveBeenCalledWith("SIGTERM");
 			expect(f.child.kill).toHaveBeenCalledWith("SIGKILL");
+			expect(result?.[PENDING_REVIEW_CLEANUP]).toBeInstanceOf(Promise);
+			if (result?.sidecarPath)
+				expect(existsSync(result.sidecarPath)).toBe(true);
+			f.child.emit("close", 1, null);
+			await result?.[PENDING_REVIEW_CLEANUP];
+			if (result?.sidecarPath)
+				expect(existsSync(result.sidecarPath)).toBe(false);
 			if (result?.sidecarPath) roots.push(result.sidecarPath);
 		} finally {
 			f.child.emit("close", 1, null);
