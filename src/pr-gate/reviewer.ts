@@ -27,6 +27,10 @@ import {
   ReviewerFailureOutputError,
   writeReviewerFailureOutput,
 } from "./reviewer-failure-output.js";
+import {
+  isRetryableProviderFailureKind,
+  type RetryableProviderFailure,
+} from "./reviewer-provider-failure.js";
 import type { ReviewerRuntimeReceipt } from "./reviewer-runtime-receipt.js";
 
 // Re-export shared primitives for backwards compatibility
@@ -68,6 +72,8 @@ export interface SdkObservedStartupIdentity {
 }
 
 export interface ReviewerResult {
+  /** Accepted fixed-worker observation; never inferred from diagnostic prose. */
+  retryableProviderFailure?: RetryableProviderFailure;
   /** Parent-bound diagnostic observations, never an authorization source. */
   runtimeReceipt?: ReviewerRuntimeReceipt;
   /** Internal authorization deadline, never authored by a reviewer. */
@@ -495,17 +501,26 @@ export function createReviewerExecution(
         return stampCoverage(result);
       };
       const primaryResult = await runModel(input.config.model);
-      if (primaryResult.report || !isEmptyModelFailure(primaryResult)) {
+      const retryable = (result: ReviewerResult) =>
+        !input.signal?.aborted &&
+        ((result.retryableProviderFailure?.version === 1 &&
+          isRetryableProviderFailureKind(
+            result.retryableProviderFailure.kind,
+          ) &&
+          result.report === null &&
+          result.terminationConfirmed === true &&
+          !result.outputOverflowed &&
+          !result.timedOut) ||
+          isEmptyModelFailure(result));
+      if (primaryResult.report || !retryable(primaryResult)) {
         return primaryResult;
       }
-      // Pi core has no native --model fallback. When the primary model fails
-      // with an empty-output model failure (quota exhaustion, empty response),
-      // retry each configured fallback model until one produces a parseable
-      // review report or a non-empty failure. Returns the primary failure if
-      // every fallback is also an empty-output model failure.
+      // Retry only a supervised typed provider failure or the legacy empty
+      // result. Every attempt rechecks model eligibility and shares one deadline.
+      // Retain the primary diagnostic when every eligible candidate fails.
       for (const fallbackModel of input.config.fallbackModels ?? []) {
         const fallbackResult = await runModel(fallbackModel);
-        if (fallbackResult.report || !isEmptyModelFailure(fallbackResult)) {
+        if (fallbackResult.report || !retryable(fallbackResult)) {
           return fallbackResult;
         }
       }

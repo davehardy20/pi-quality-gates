@@ -49,7 +49,15 @@ const key = "fabricated-sdk-contract-key";
 const report =
 	"## Review Report\nSTATUS: PASS\nCONFIDENCE: HIGH\n### Findings\nNone.\n### Test execution\n- **Status:** PASS\n- **Summary:** simulated provider contract\n### Summary\nSDK contract completed.";
 
-test(`Pi ${metadata.version}: real SDK worker completes with closed tools and isolated resources`, {
+for (const scenario of [
+	{ name: "completion" },
+	{ name: "rate-limit", status: 429, kind: "provider_rate_limited" },
+	{ name: "unavailable", status: 503, kind: "provider_transient" },
+	{ name: "unauthorised", status: 401 },
+	{ name: "redirected", status: 429, redirected: true },
+	{ name: "foreign-final-url", status: 429, foreign: true },
+]) {
+test(`Pi ${metadata.version}: real SDK worker ${scenario.name}`, {
 	timeout: 30_000,
 }, async () => {
 	const root = realpathSync(mkdtempSync(join(temporary, "qgc-")));
@@ -109,6 +117,12 @@ test(`Pi ${metadata.version}: real SDK worker completes with closed tools and is
 				const body = await request.json();
 				assert.deepEqual(body.tools.map(t => t.function.name).sort(), ${JSON.stringify(tools)});
 				assert.ok(!JSON.stringify(body).includes("ambient-context-must-not-load"));
+				const scenario = ${JSON.stringify(scenario)};
+				if (scenario.status) {
+					const response = new Response(JSON.stringify({ error: { message: "simulated provider refusal", type: "contract" } }), { status: scenario.status, headers: { "content-type": "application/json", "retry-after": "0" } });
+					Object.defineProperties(response, { url: { value: scenario.foreign ? "https://foreign.invalid/v1/chat/completions" : request.url }, redirected: { value: scenario.redirected === true } });
+					return response;
+				}
 				const results = body.messages.filter(m => m.role === "tool");
 				const steps = [
 					["read", { path: "evidence.txt" }],
@@ -202,17 +216,22 @@ test(`Pi ${metadata.version}: real SDK worker completes with closed tools and is
 			});
 			child.send(packet);
 		});
-		assert.equal(result.code, 0, result.stderr);
+		assert.equal(result.code, scenario.status && !scenario.kind ? 1 : 0, result.stderr);
 		assert.ok(!result.stdout.includes(key));
 		assert.ok(!result.stderr.includes(key));
 		const events = result.stdout
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line));
-		assert.equal(events.length, 2);
+		assert.equal(events.length, scenario.status && !scenario.kind ? 1 : 2);
 		assert.equal(events[0].sdkVersion, metadata.version);
 		assert.equal(events[0].resourcePolicy, "closed-sdk-v1");
 		assert.deepEqual(events[0].tools.sort(), tools);
+		if (scenario.status) {
+			assert.ok(!result.stdout.includes("## Review Report"));
+			if (scenario.kind) assert.deepEqual(events[1], { type: "reviewer_retryable_failure", version: 1, correlationId: packet.correlationId, kind: scenario.kind, assistantStarted: true, toolExecutionObserved: false });
+			return;
+		}
 		assert.equal(events[1].type, "message_end");
 		assert.equal(events[1].message.stopReason, "stop");
 		assert.ok(
@@ -224,3 +243,5 @@ test(`Pi ${metadata.version}: real SDK worker completes with closed tools and is
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+}
