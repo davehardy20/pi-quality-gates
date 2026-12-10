@@ -616,7 +616,9 @@ function buildTestCommands(
 			}
 			const framework = detectTypeScriptTestFramework(cwd);
 			const rootCompiled =
-				framework === "node-test" && hasCompiledNodeTests(cwd);
+				changedTests.some(
+					(test) => !test.runnerDir && test.framework === "node-test",
+				) && hasCompiledNodeTests(cwd);
 			const loader =
 				framework === "node-test"
 					? detectNodeTestLoader(

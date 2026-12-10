@@ -770,6 +770,10 @@ compiles in the owned review checkout before resolving fresh output. Source
 files remain the keys for trusted timeout overrides. Explicit source loaders
 and ordinary direct JavaScript projects keep their existing behavior; a `tsx`
 dev dependency alone does not add a loader to compiled output.
+JavaScript tests outside compiler inputs retain their direct source path and
+the compiler prebuild; tests already inside the output directory are refused.
+Only a runner owning a changed test needs its prebuild script inspected, so an
+unused root script cannot block independently configured workspace tests.
 
 This is static JSONC inspection, including a bounded repository-contained
 relative `extends` chain. Root/output and selection paths resolve relative to

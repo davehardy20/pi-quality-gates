@@ -346,11 +346,14 @@ export function mapCompiledNodeTest(
 			);
 	const rootDir = directoryOption(root, options.rootDir, "rootDir");
 	const outDir = directoryOption(root, options.outDir, "outDir");
+	existingParent(packageRoot, outDir);
 	const logicalSource = path.resolve(packageRoot, file);
 	const source = fs.realpathSync(logicalSource);
 	if (source !== logicalSource)
 		throw new Error("Symlinked Node test sources have no proven emit mapping.");
-	if (!inside(rootDir, source) || source === rootDir || inside(outDir, source))
+	if (!inside(packageRoot, source))
+		throw new Error("Node test escapes its selected package.");
+	if (inside(outDir, source))
 		throw new Error("Node test is outside the proven compiler source scope.");
 	const explicitlyListed = config.files
 		? selectedBy(root, source, config.files, undefined, packageRoot, true)
@@ -369,7 +372,17 @@ export function mapCompiledNodeTest(
 		["node_modules", "bower_components", "jspm_packages"],
 		packageRoot,
 	);
-	if (!explicitlyListed && (!included || excluded))
+	const compilerInput = explicitlyListed || (included && !excluded);
+	// JavaScript tests can import emitted TS modules without being compiler
+	// inputs themselves. Keep their direct entry, with the same tsc prebuild.
+	if (
+		/\.(?:js|mjs|cjs)$/.test(source) &&
+		(options.allowJs?.value !== true || !compilerInput)
+	)
+		return path.relative(packageRoot, source).split(path.sep).join("/");
+	if (!inside(rootDir, source) || source === rootDir)
+		throw new Error("Node test is outside the proven compiler source scope.");
+	if (!compilerInput)
 		throw new Error("Node test is excluded from the compiler emit scope.");
 	if (/\.d\.(?:ts|mts|cts)$/.test(source))
 		throw new Error("Declaration files do not emit runtime tests.");

@@ -50,6 +50,86 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it("refuses a direct JavaScript test inside compiler output", () => {
+		const root = fixture({ rootDir: "src", outDir: "dist" });
+		put(root, "dist/a.test.mjs");
+		expect(() => mapCompiledNodeTest(root, root, "dist/a.test.mjs")).toThrow(
+			/compiler source scope/,
+		);
+	});
+	it.each(["js", "mjs", "cjs"])(
+		"preserves direct .%s tests while prebuilding their TypeScript dependencies",
+		(extension) => {
+			const root = fixture();
+			const file = `test/direct.test.${extension}`;
+			put(root, file, "import '../dist/value.js';");
+			put(root, "src/value.ts", "export const value = 1;");
+			for (const allowJs of [false, true]) {
+				put(
+					root,
+					"tsconfig.json",
+					JSON.stringify({
+						compilerOptions: { rootDir: "src", outDir: "dist", allowJs },
+						include: ["src/**/*"],
+					}),
+				);
+				const parsed = ts.getParsedCommandLineOfConfigFile(
+					path.join(root, "tsconfig.json"),
+					{},
+					{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+				);
+				expect(parsed?.fileNames).not.toContain(path.join(root, file));
+				expect(
+					recommendTestCommands([file], root, policy).runnerCommands.find(
+						(call) => call.tool === "run_node_test",
+					),
+				).toMatchObject({ args: [file], prebuild: "tsc" });
+			}
+		},
+	);
+	it.each(["vitest run", "node --test"])(
+		"ignores unused unsupported root prebuild for a package-owned %s test",
+		(script) => {
+			const root = fixture();
+			put(
+				root,
+				"package.json",
+				JSON.stringify({
+					workspaces: ["packages/*"],
+					scripts: {
+						test: "tsc -p tsconfig.build.json && node --test test/*.mjs",
+					},
+				}),
+			);
+			put(
+				root,
+				"packages/host/package.json",
+				JSON.stringify({ scripts: { test: script } }),
+			);
+			put(
+				root,
+				"packages/host/tsconfig.json",
+				'{"compilerOptions":{"noEmit":true},"include":["test/**/*"]}',
+			);
+			put(root, "packages/host/test/a.test.mjs");
+			const plan = recommendTestCommands(
+				["packages/host/test/a.test.mjs"],
+				root,
+				policy,
+			);
+			expect(
+				plan.runnerCommands.find(
+					(call) =>
+						call.tool ===
+						(script === "vitest run" ? "run_vitest" : "run_node_test"),
+				),
+			).toMatchObject({
+				cwd: path.join(root, "packages/host"),
+				args: ["test/a.test.mjs"],
+			});
+			expect(plan.runnerCommands.every((call) => !call.prebuild)).toBe(true);
+		},
+	);
 	it.each(["./test/**/*", "test/../test/**/*", "test//**/*", "./test", "."])(
 		"matches TypeScript include/exclude normalization for %s",
 		(pattern) => {

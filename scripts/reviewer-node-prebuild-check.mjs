@@ -56,8 +56,12 @@ try {
 	// Resolve the already-installed compiler outside every owned fixture.
 	process.env.PATH = `${join(qualityRoot, "node_modules/.bin")}${process.platform === "win32" ? ";" : ":"}${previousPath ?? ""}`;
 	process.env.PI_SAFE_TOOLS_OUTPUT_SIDECAR_DIR = join(root, "sidecars");
-	for (const failure of [false, true]) {
-		const source = join(root, failure ? "failed-source" : "passing-source");
+	for (const mode of ["compiled-pass", "compiled-fail", "direct-js"]) {
+		const failure = mode === "compiled-fail";
+		const direct = mode === "direct-js";
+		const source = join(root, mode);
+		const testFile = direct ? "test/a.test.mjs" : "test/a.test.ts";
+		const outputFile = direct ? "build/value.js" : "build/test/a.test.js";
 		mkdirSync(join(source, "test"), { recursive: true });
 		writeFileSync(
 			join(source, "package.json"),
@@ -78,13 +82,17 @@ try {
 					types: [],
 					noEmitOnError: true,
 				},
-				include: ["test/**/*"],
+				include: direct ? ["value.ts"] : ["test/**/*"],
 			}),
 		);
-		const content = failure
-			? 'export const broken: number = "intentional compiler failure";\n'
-			: '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; test("captured emitted test", () => assert.ok(new URL(import.meta.url).pathname.endsWith("/build/test/a.test.js")));\n';
-		writeFileSync(join(source, "test/a.test.ts"), content);
+		const content = direct
+			? 'import test from "node:test"; import assert from "node:assert/strict"; import {value} from "../build/value.js"; test("direct JS consumes compiled TS", () => assert.equal(value, 42));\n'
+			: failure
+				? 'export const broken: number = "intentional compiler failure";\n'
+				: '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; test("captured emitted test", () => assert.ok(new URL(import.meta.url).pathname.endsWith("/build/test/a.test.js")));\n';
+		writeFileSync(join(source, testFile), content);
+		if (direct)
+			writeFileSync(join(source, "value.ts"), "export const value = 42;\n");
 		const digest = createHash("sha256").update(content).digest("hex");
 		git(source, ["init", "--quiet"]);
 		git(source, ["add", "."]);
@@ -106,7 +114,7 @@ try {
 		);
 		try {
 			const plan = recommendTestCommands(
-				["test/a.test.ts"],
+				[testFile],
 				captured.cwd,
 				parseReviewValidationPolicy({}),
 			);
@@ -114,7 +122,7 @@ try {
 				(call) => call.tool === "run_node_test",
 			);
 			assert.equal(call?.prebuild, "tsc");
-			assert.deepEqual(call.args, ["build/test/a.test.js"]);
+			assert.deepEqual(call.args, [direct ? testFile : outputFile]);
 			assert.equal(call.import, undefined);
 			assert.equal(existsSync(join(source, "build")), false);
 			assert.equal(existsSync(join(captured.cwd, "build")), false);
@@ -140,20 +148,20 @@ try {
 			assert.equal(existsSync(join(source, "build")), false);
 			assert.equal(
 				createHash("sha256")
-					.update(readFileSync(join(source, "test/a.test.ts")))
+					.update(readFileSync(join(source, testFile)))
 					.digest("hex"),
 				digest,
 			);
 			await captured.assertUnchanged();
 			cases.push({
-				name: failure
-					? "compiler-failure-prevents-tests"
-					: "fresh-captured-emit-and-test",
+				name: direct
+					? "direct-javascript-consumes-captured-emit"
+					: failure
+						? "compiler-failure-prevents-tests"
+						: "fresh-captured-emit-and-test",
 				fixtureHead: head,
 				sourceBuildAbsent: true,
-				capturedOutputExists: existsSync(
-					join(captured.cwd, "build/test/a.test.js"),
-				),
+				capturedOutputExists: existsSync(join(captured.cwd, outputFile)),
 				exitCode: result.exitCode,
 				phases: result.nodeTestPhases,
 			});
