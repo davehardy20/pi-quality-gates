@@ -220,7 +220,7 @@ function selectedBy(
 	kind: "files" | "include" | "exclude" = "include",
 	budget = createCompilerSelectionBudget(),
 ): boolean {
-	const patterns = declared?.value ?? defaults;
+	const patterns = declared === undefined ? defaults : declared.value;
 	if (!Array.isArray(patterns) || patterns.length > 64)
 		throw new Error(
 			"Node compiler file selection is unsupported or excessive.",

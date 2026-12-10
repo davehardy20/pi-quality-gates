@@ -54,6 +54,38 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it.each(["include", "exclude", "files"])(
+		"refuses null %s instead of guessing compiler defaults",
+		(field) => {
+			const root = fixture();
+			const file = "types/a.test.js";
+			put(root, file, "export {};");
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: {
+						rootDir: ".",
+						outDir: "build",
+						declaration: true,
+						declarationDir: "types",
+						allowJs: true,
+					},
+					[field]: null,
+				}),
+			);
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.errors).toEqual([]);
+			expect(parsed?.fileNames).not.toContain(path.join(root, file));
+			expect(() => mapCompiledNodeTest(root, root, file)).toThrow(
+				/selection.*unsupported/,
+			);
+		},
+	);
 	it("treats metacharacters in the declaring directory as literal paths", () => {
 		const root = fixture();
 		const selected = path.join(root, "project[1]");
