@@ -240,9 +240,18 @@ function selectedBy(
 					throw new Error("Node compiler files must be literal.");
 				return path.resolve(source) === target;
 			}
-			const suffix =
-				/[*?]/.test(pattern) || path.extname(pattern) ? "" : "/**/*";
-			return new Minimatch(`${pattern}${suffix}`, {
+			// Match the same normalized declaring-directory identity as tsc;
+			// leading ./, redundant separators and literal .. segments are aliases.
+			const normalized = path
+				.relative(directory, target)
+				.split(path.sep)
+				.join("/");
+			const selection = !normalized
+				? "**/*"
+				: /[*?]/.test(normalized) || path.extname(normalized)
+					? normalized
+					: `${normalized}/**/*`;
+			return new Minimatch(selection, {
 				dot: true,
 				nobrace: true,
 				noext: true,

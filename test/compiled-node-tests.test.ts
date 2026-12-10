@@ -50,6 +50,39 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it.each(["./test/**/*", "test/../test/**/*", "test//**/*", "./test", "."])(
+		"matches TypeScript include/exclude normalization for %s",
+		(pattern) => {
+			const root = fixture();
+			for (const excluded of [false, true]) {
+				put(
+					root,
+					"tsconfig.json",
+					JSON.stringify({
+						compilerOptions: { rootDir: ".", outDir: "build" },
+						include: excluded ? ["test/**/*"] : [pattern],
+						exclude: excluded ? [pattern] : [],
+					}),
+				);
+				const parsed = ts.getParsedCommandLineOfConfigFile(
+					path.join(root, "tsconfig.json"),
+					{},
+					{ ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} },
+				);
+				expect(
+					parsed?.fileNames.includes(path.join(root, "test/a.test.ts")),
+				).toBe(!excluded);
+				if (excluded)
+					expect(() =>
+						mapCompiledNodeTest(root, root, "test/a.test.ts"),
+					).toThrow(/excluded/);
+				else
+					expect(mapCompiledNodeTest(root, root, "test/a.test.ts")).toBe(
+						"build/test/a.test.js",
+					);
+			}
+		},
+	);
 	it("reproduces the repo-intelligence build/test layout with prebuild and no inferred tsx", () => {
 		const root = fixture();
 		const plan = recommendTestCommands(["test/a.test.ts"], root, policy);
