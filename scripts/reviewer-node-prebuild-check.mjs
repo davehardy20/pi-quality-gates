@@ -62,15 +62,17 @@ try {
 		"direct-js",
 		"check-js",
 		"shadowed-js",
+		"imported-js",
 	]) {
 		const failure = mode === "compiled-fail";
 		const direct = mode === "direct-js";
 		const checkJs = mode === "check-js";
 		const shadowed = mode === "shadowed-js";
+		const imported = mode === "imported-js";
 		const source = join(root, mode);
 		const testFile = direct
 			? "test/a.test.mjs"
-			: checkJs || shadowed
+			: checkJs || shadowed || imported
 				? "test/a.test.js"
 				: "test/a.test.ts";
 		const outputFile = direct ? "build/value.js" : "build/test/a.test.js";
@@ -94,18 +96,22 @@ try {
 					types: [],
 					noEmitOnError: true,
 					...(checkJs ? { checkJs: true } : {}),
-					...(shadowed ? { allowJs: true } : {}),
+					...(shadowed || imported ? { allowJs: true } : {}),
 				},
-				include: direct
-					? ["value.ts"]
-					: checkJs
-						? ["test/**/*", "value.ts"]
-						: ["test/**/*"],
+				...(imported
+					? { files: ["test/index.ts"] }
+					: {
+							include: direct
+								? ["value.ts"]
+								: checkJs
+									? ["test/**/*", "value.ts"]
+									: ["test/**/*"],
+						}),
 			}),
 		);
 		const content = shadowed
 			? 'import test from "node:test"; import assert from "node:assert/strict"; test("changed JS must be executed", () => assert.fail("intentional direct-JS failure"));\n'
-			: checkJs
+			: checkJs || imported
 				? '// @ts-nocheck\nimport test from "node:test"; import assert from "node:assert/strict"; import {value} from "../value.js"; test("checkJs consumes emitted entry", () => assert.equal(value, 42));\n'
 				: direct
 					? 'import test from "node:test"; import assert from "node:assert/strict"; import {value} from "../build/value.js"; test("direct JS consumes compiled TS", () => assert.equal(value, 42));\n'
@@ -118,7 +124,9 @@ try {
 				join(source, "test/a.test.ts"),
 				'// @ts-nocheck\nimport test from "node:test"; test("unrelated TS sibling passes", () => {});\n',
 			);
-		if (direct || checkJs)
+		if (imported)
+			writeFileSync(join(source, "test/index.ts"), "import './a.test.js';\n");
+		if (direct || checkJs || imported)
 			writeFileSync(join(source, "value.ts"), "export const value = 42;\n");
 		const digest = createHash("sha256").update(content).digest("hex");
 		git(source, ["init", "--quiet"]);
@@ -140,6 +148,53 @@ try {
 			createReviewDeadline(30000),
 		);
 		try {
+			if (shadowed || imported) {
+				assert.throws(
+					() =>
+						recommendTestCommands(
+							[testFile],
+							captured.cwd,
+							parseReviewValidationPolicy({}),
+						),
+					/ambiguous/,
+				);
+				assert.equal(existsSync(join(captured.cwd, "build")), false);
+				// Controls demonstrate why refusal is necessary, not a proposed
+				// validation plan: emitted and source entries have different outcomes.
+				const emitted = await runSafeCommand(
+					"run_node_test",
+					{ paths: [outputFile], prebuild: "tsc", timeoutMs: 300000 },
+					captured.cwd,
+				);
+				assert.equal(emitted.exitCode, 0);
+				assert.equal(emitted.nodeTestPhases.prebuild.status, "passed");
+				const original = await runSafeCommand(
+					"run_node_test",
+					{ paths: [testFile], timeoutMs: 300000 },
+					captured.cwd,
+				);
+				assert.equal(original.exitCode, 1);
+				assert.equal(existsSync(join(source, "build")), false);
+				assert.equal(
+					createHash("sha256")
+						.update(readFileSync(join(source, testFile)))
+						.digest("hex"),
+					digest,
+				);
+				await captured.assertUnchanged();
+				cases.push({
+					name: imported
+						? "ambiguous-import-reachable-javascript-refused"
+						: "ambiguous-shadowed-javascript-refused",
+					fixtureHead: head,
+					plannerRefused: true,
+					sourceBuildAbsent: true,
+					emittedControlExitCode: emitted.exitCode,
+					directControlExitCode: original.exitCode,
+					phases: emitted.nodeTestPhases,
+				});
+				continue;
+			}
 			const plan = recommendTestCommands(
 				[testFile],
 				captured.cwd,
@@ -149,7 +204,7 @@ try {
 				(call) => call.tool === "run_node_test",
 			);
 			assert.equal(call?.prebuild, "tsc");
-			assert.deepEqual(call.args, [direct || shadowed ? testFile : outputFile]);
+			assert.deepEqual(call.args, [direct ? testFile : outputFile]);
 			assert.equal(call.import, undefined);
 			assert.equal(existsSync(join(source, "build")), false);
 			assert.equal(existsSync(join(captured.cwd, "build")), false);
@@ -169,23 +224,9 @@ try {
 			);
 			assert.equal(
 				result.nodeTestPhases.test.status,
-				failure ? "not-run" : shadowed ? "failed" : "passed",
+				failure ? "not-run" : "passed",
 			);
-			assert.equal(result.exitCode, failure ? null : shadowed ? 1 : 0);
-			let siblingControlExitCode = null;
-			if (shadowed) {
-				const control = await runSafeCommand(
-					"run_node_test",
-					{ paths: [outputFile], timeoutMs: call.timeoutMs },
-					captured.cwd,
-				);
-				assert.equal(
-					control.exitCode,
-					0,
-					"The unrelated emitted TS sibling must pass, proving the wrong route would miss the changed JS failure.",
-				);
-				siblingControlExitCode = control.exitCode;
-			}
+			assert.equal(result.exitCode, failure ? null : 0);
 			assert.equal(existsSync(join(source, "build")), false);
 			assert.equal(
 				createHash("sha256")
@@ -195,20 +236,17 @@ try {
 			);
 			await captured.assertUnchanged();
 			cases.push({
-				name: shadowed
-					? "shadowed-javascript-must-fail-directly"
-					: checkJs
-						? "checkjs-implies-compiled-javascript"
-						: direct
-							? "direct-javascript-consumes-captured-emit"
-							: failure
-								? "compiler-failure-prevents-tests"
-								: "fresh-captured-emit-and-test",
+				name: checkJs
+					? "checkjs-implies-compiled-javascript"
+					: direct
+						? "direct-javascript-consumes-captured-emit"
+						: failure
+							? "compiler-failure-prevents-tests"
+							: "fresh-captured-emit-and-test",
 				fixtureHead: head,
 				sourceBuildAbsent: true,
 				capturedOutputExists: existsSync(join(captured.cwd, outputFile)),
 				exitCode: result.exitCode,
-				siblingControlExitCode,
 				phases: result.nodeTestPhases,
 			});
 		} finally {

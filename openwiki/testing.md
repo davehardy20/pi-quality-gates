@@ -254,7 +254,9 @@ Git fixtures, creates the normal owned captured checkout, plans the emitted
 Node call and executes the actual built safe runner. It asserts fresh output
 exists only in that checkout, source bytes remain unchanged, and a compiler
 failure records tests as `not-run`. A direct JavaScript test also consumes a
-fresh compiled TypeScript module in the captured checkout. Output records revision IDs and bounded
+fresh compiled TypeScript module in the captured checkout. Ambiguous shadowed
+and import-reachable JS fixtures prove planning refuses; separate control calls
+show emitted and original entries can have different outcomes. Output records revision IDs and bounded
 phase evidence. It does not install dependencies, call a model or publish.
 This optional integration supplements the deterministic planner tests; run it
 again against merged source for acceptance.

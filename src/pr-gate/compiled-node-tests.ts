@@ -413,10 +413,16 @@ export function mapCompiledNodeTest(
 		options.allowJs?.value === undefined
 			? options.checkJs?.value === true
 			: options.allowJs.value === true;
-	// JavaScript tests can import emitted TS modules without being compiler
-	// inputs themselves. Keep their direct entry, with the same tsc prebuild.
-	if (/\.(?:js|mjs|cjs)$/.test(source) && (!allowJs || !compilerInput))
+	// Roots are not the full program: imports can pull excluded/shadowed JS
+	// into emit. Without allowJs it stays direct; outside explicit rootDir a
+	// successful tsc cannot emit it. Other non-root JS has no proven route.
+	if (/\.(?:js|mjs|cjs)$/.test(source) && (!allowJs || !compilerInput)) {
+		if (allowJs && inside(rootDir, source))
+			throw new Error(
+				"JavaScript test emit is ambiguous: it is not a proven compiler root and may be import-reachable. Use explicit compiler test roots or a supported direct-source layout.",
+			);
 		return path.relative(packageRoot, source).split(path.sep).join("/");
+	}
 	if (!inside(rootDir, source) || source === rootDir)
 		throw new Error("Node test is outside the proven compiler source scope.");
 	if (!compilerInput)

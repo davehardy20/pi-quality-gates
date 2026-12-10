@@ -54,6 +54,88 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it("keeps outside-rootDir JS direct while imported emit would fail the required prebuild", () => {
+		const root = fixture();
+		const file = "test/direct.test.js";
+		put(root, file, "export {};");
+		put(root, "src/index.ts", "import '../test/direct.test.js';");
+		put(
+			root,
+			"tsconfig.json",
+			JSON.stringify({
+				compilerOptions: {
+					rootDir: "src",
+					outDir: "build",
+					allowJs: true,
+					types: [],
+					module: "NodeNext",
+					target: "ES2022",
+				},
+				include: ["src/**/*"],
+			}),
+		);
+		const parsed = ts.getParsedCommandLineOfConfigFile(
+			path.join(root, "tsconfig.json"),
+			{},
+			{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+		);
+		const program = ts.createProgram(
+			parsed?.fileNames ?? [],
+			parsed?.options ?? {},
+		);
+		expect(program.getSourceFile(path.join(root, file))).toBeDefined();
+		expect(
+			ts
+				.getPreEmitDiagnostics(program)
+				.some((diagnostic) => diagnostic.code === 6059),
+		).toBe(true);
+		expect(mapCompiledNodeTest(root, root, file)).toBe(file);
+	});
+	it("refuses import-reachable JavaScript whose emit cannot be proved from compiler roots", () => {
+		const root = fixture();
+		const file = "test/imported.test.js";
+		put(root, "test/index.ts", "import './imported.test.js';");
+		put(
+			root,
+			file,
+			"import {value} from './value.js'; export const observed = value;",
+		);
+		put(root, "test/value.ts", "export const value = 42;");
+		put(
+			root,
+			"tsconfig.json",
+			JSON.stringify({
+				compilerOptions: {
+					rootDir: ".",
+					outDir: "build",
+					allowJs: true,
+					types: [],
+					module: "NodeNext",
+					target: "ES2022",
+				},
+				files: ["test/index.ts"],
+			}),
+		);
+		const parsed = ts.getParsedCommandLineOfConfigFile(
+			path.join(root, "tsconfig.json"),
+			{},
+			{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+		);
+		expect(parsed?.fileNames).not.toContain(path.join(root, file));
+		const program = ts.createProgram(
+			parsed?.fileNames ?? [],
+			parsed?.options ?? {},
+		);
+		expect(program.getSourceFile(path.join(root, file))).toBeDefined();
+		expect(ts.getPreEmitDiagnostics(program)).toEqual([]);
+		const emitted: string[] = [];
+		const output = program.emit(undefined, (file) => {
+			emitted.push(path.relative(root, file));
+		});
+		expect(output.emitSkipped).toBe(false);
+		expect(emitted).toContain("build/test/imported.test.js");
+		expect(() => mapCompiledNodeTest(root, root, file)).toThrow(/ambiguous/);
+	});
 	it.each(["include", "exclude", "files"])(
 		"refuses null %s instead of guessing compiler defaults",
 		(field) => {
@@ -140,9 +222,12 @@ describe("static compiled Node review plans", () => {
 				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
 			);
 			expect(parsed?.fileNames.includes(path.join(root, file))).toBe(input);
-			expect(mapCompiledNodeTest(root, root, file)).toBe(
-				input ? `build/${file}` : file,
-			);
+			if (input)
+				expect(mapCompiledNodeTest(root, root, file)).toBe(`build/${file}`);
+			else
+				expect(() => mapCompiledNodeTest(root, root, file)).toThrow(
+					/ambiguous/,
+				);
 		},
 	);
 	it("literal files explicitly include minified/dependency entries", () => {
@@ -279,9 +364,9 @@ describe("static compiled Node review plans", () => {
 			expect(parsed?.fileNames).not.toContain(
 				path.join(root, "test/nested/a.test.js"),
 			);
-			expect(mapCompiledNodeTest(root, root, "test/nested/a.test.js")).toBe(
-				"test/nested/a.test.js",
-			);
+			expect(() =>
+				mapCompiledNodeTest(root, root, "test/nested/a.test.js"),
+			).toThrow(/ambiguous/);
 		},
 	);
 	it.each([
@@ -312,7 +397,10 @@ describe("static compiled Node review plans", () => {
 				);
 			else if (extension === ".tsx")
 				expect(() => mapCompiledNodeTest(root, root, file)).toThrow(/excluded/);
-			else expect(mapCompiledNodeTest(root, root, file)).toBe(file);
+			else
+				expect(() => mapCompiledNodeTest(root, root, file)).toThrow(
+					/ambiguous/,
+				);
 		},
 	);
 	it.each([false, true])(
