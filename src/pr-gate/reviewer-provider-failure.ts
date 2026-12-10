@@ -36,26 +36,26 @@ export function classifyProviderDiagnostics(
 	value: unknown,
 ): RetryableProviderFailureKind | undefined {
 	if (!Array.isArray(value) || value.length > 32) return undefined;
+	let candidate: RetryableProviderFailureKind | undefined;
 	for (const item of value) {
 		const diagnostic = object(item);
 		const details = object(diagnostic?.details);
-		if (
-			diagnostic?.type === "pi_messages_response_failure" &&
-			details?.version === 1
-		) {
-			return statusKind(details.status);
+		if (diagnostic?.type === "pi_messages_response_failure") {
+			candidate =
+				details?.version === 1 ? statusKind(details.status) : undefined;
+			continue;
 		}
 		const error = object(diagnostic?.error);
-		if (
-			diagnostic?.type === "provider_transport_failure" &&
-			details?.eventsEmitted === false &&
-			details.phase === "before_message_stream_start" &&
-			["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(error?.code as string)
-		) {
-			return "provider_transient";
+		if (diagnostic?.type === "provider_transport_failure") {
+			candidate =
+				details?.eventsEmitted === false &&
+				details.phase === "before_message_stream_start" &&
+				["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(error?.code as string)
+					? "provider_transient"
+					: undefined;
 		}
 	}
-	return undefined;
+	return candidate;
 }
 
 /** Observe only a selected provider's final HTTP status. Delegation preserves
@@ -106,17 +106,12 @@ export function observeProviderHttpFailures(
 		responseObserved = false;
 	};
 	const wrapped: typeof fetch = function (this: unknown, ...args) {
-		const current = active() ? ++sequence : undefined;
 		const requestEpoch = epoch;
-		if (current !== undefined) {
-			candidate = undefined;
-			responseObserved = false;
-		}
 		let matching = false;
 		try {
 			const input = args[0];
 			matching =
-				current !== undefined &&
+				active() &&
 				matches(
 					typeof input === "string"
 						? input
@@ -126,6 +121,11 @@ export function observeProviderHttpFailures(
 				);
 		} catch {
 			/* Observation cannot prevent the original request. */
+		}
+		const current = matching ? ++sequence : undefined;
+		if (current !== undefined) {
+			candidate = undefined;
+			responseObserved = false;
 		}
 		const clear = () => {
 			if (

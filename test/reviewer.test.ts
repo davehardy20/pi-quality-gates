@@ -608,6 +608,7 @@ describe("createReviewerExecution model fallback", () => {
 		"overflow",
 		"timeout",
 		"unconfirmed",
+		"failed-exit",
 		"cancel",
 		"unknown-kind",
 		"wrong-version",
@@ -624,6 +625,7 @@ describe("createReviewerExecution model fallback", () => {
 			const failure: ReviewerResult = {
 				...emptyFailureResult("primary/model"),
 				rawOutput: "bounded worker control",
+				exitCode: variant === "failed-exit" ? 1 : 0,
 				stderr: "bounded diagnostic",
 				terminationConfirmed: variant !== "unconfirmed",
 				outputOverflowed: variant === "overflow",
@@ -662,6 +664,25 @@ describe("createReviewerExecution model fallback", () => {
 		});
 	}
 
+	it("does not use legacy empty-output authority with a guarded host spawner", async () => {
+		const spawn = vi.fn(async () => emptyFailureResult("primary/model"));
+		const execution = createReviewerExecution({
+			getPromptsDir: () => "/prompts",
+			readSystemPrompt: () => "sys",
+			renderTaskTemplate: () => "task",
+			bindHostSpawner: () => spawn,
+		});
+		await execution.runAttempt(
+			{
+				task: "fixture",
+				files: [],
+				cwd: "/r",
+				config: makeConfig("primary/model", ["fallback/model"]),
+			},
+			{} as never,
+		);
+		expect(spawn).toHaveBeenCalledOnce();
+	});
 	it("tries only distinct reviewer candidates in their configured order", async () => {
 		const selection = selectIndependentReviewerModels(
 			["p/author", "p/first", "p/author", "p/second", "p/third"],

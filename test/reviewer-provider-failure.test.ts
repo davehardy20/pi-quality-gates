@@ -131,6 +131,25 @@ describe("selected provider HTTP failure observations", () => {
 			observer.dispose();
 		}
 	});
+	it("unrelated fetches neither erase selected-provider status nor suppress diagnostics", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => response(url === endpoint ? 429 : 200, url)),
+		);
+		const observer = observeProviderHttpFailures(
+			new URL("https://provider.invalid/v1"),
+			() => true,
+		);
+		try {
+			await fetch("https://unrelated.invalid/status");
+			expect(observer.hasResponse()).toBe(false);
+			await fetch(endpoint);
+			await fetch("https://unrelated.invalid/status");
+			expect(observer.kind()).toBe("provider_rate_limited");
+		} finally {
+			observer.dispose();
+		}
+	});
 	it("an older delayed failure cannot overwrite a newer success", async () => {
 		const finish: Array<(value: Response) => void> = [];
 		vi.stubGlobal(
@@ -178,6 +197,19 @@ describe("selected provider HTTP failure observations", () => {
 });
 
 describe("SDK structured failure diagnostics", () => {
+	it.each([401, 403, 200, 500, "429"])(
+		"a final provider status %s overrides an earlier rate-limit",
+		(status) => {
+			expect(
+				classifyProviderDiagnostics(
+					[429, status].map((status) => ({
+						type: "pi_messages_response_failure",
+						details: { version: 1, status },
+					})),
+				),
+			).toBeUndefined();
+		},
+	);
 	it("allows versioned transient responses but never error-message prose", () => {
 		expect(
 			classifyProviderDiagnostics([

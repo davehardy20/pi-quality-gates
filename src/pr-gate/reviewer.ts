@@ -508,10 +508,11 @@ export function createReviewerExecution(
             result.retryableProviderFailure.kind,
           ) &&
           result.report === null &&
+          result.exitCode === 0 &&
           result.terminationConfirmed === true &&
           !result.outputOverflowed &&
           !result.timedOut) ||
-          isEmptyModelFailure(result));
+          (!deps.bindHostSpawner && isEmptyModelFailure(result)));
       if (primaryResult.report || !retryable(primaryResult)) {
         return primaryResult;
       }
