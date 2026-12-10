@@ -20,6 +20,7 @@ import {
 import { type FileHandle, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	accountDependencyCopyBytes,
@@ -28,9 +29,11 @@ import {
 	createImmutableReviewerExecution,
 } from "../src/pr-gate/immutable-review-checkout.js";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
-import type {
-	ReviewerAttemptInput,
-	ReviewerResult,
+import {
+	checkReviewerPromptBudget,
+	type ReviewerAttemptInput,
+	type ReviewerResult,
+	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
 import { createValidationRootGuard } from "../src/pr-gate/reviewer-closed-session.js";
 import { createReviewDeadline } from "../src/shared/review-deadline.js";
@@ -263,6 +266,52 @@ describe("bounded dependency file writes", () => {
 });
 
 describe("captured review checkout", () => {
+	it("preserves literal prompt evidence across the captured-checkout boundary", async () => {
+		const f = fixture();
+		const literal =
+			"$& $' $` $$ {{TASK}} {{FILES}} {{DIFF}} {{TEST_PLAN}} {{EXTRA_INSTRUCTIONS}} π\nnext line";
+		const promptsDir = fileURLToPath(
+			new URL("../src/pr-gate/prompts", import.meta.url),
+		);
+		const inner = vi.fn(async (input: ReviewerAttemptInput) => {
+			expect(input.cwd).not.toBe(f.cwd);
+			expect(input.task).toBe(
+				`${literal}\n\nReview and validate the captured commit only in ${input.cwd}. The live checkout is not validation evidence.`,
+			);
+			expect(input.diff).toBe(literal);
+			expect(input.testPlan).toBe(literal);
+			const rendered = renderTaskTemplate(
+				promptsDir,
+				input.task,
+				input.files,
+				input.diff ?? "",
+				input.testPlan,
+				input.config.extraInstructions,
+			);
+			expect(rendered).toContain(input.task);
+			expect(rendered).toContain(literal);
+			expect(
+				checkReviewerPromptBudget(rendered, {
+					...input.config,
+					maxReviewerPromptChars: rendered.length,
+				}).ok,
+			).toBe(true);
+			return pass;
+		});
+		const result = await createImmutableReviewerExecution({
+			runAttempt: inner,
+		}).runAttempt({
+			task: literal,
+			files: ["source.ts"],
+			diff: literal,
+			testPlan: literal,
+			config: { ...PR_REVIEW_CONFIG, extraInstructions: literal },
+			cwd: f.cwd,
+			headSha: f.sha,
+		});
+		expect(result.report?.status).toBe("PASS");
+		expect(inner).toHaveBeenCalledOnce();
+	});
 	it.each(["abort", "deadline"])(
 		"closes an in-flight source and cleans registration after %s",
 		async (reason) => {

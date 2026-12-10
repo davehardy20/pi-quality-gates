@@ -104,6 +104,15 @@ export function decidePushGate(input: PushGateInput): GateDecision {
       };
     }
     if (reviewReport.status === "PASS") {
+      if (hasFindingsAboveThreshold(reviewReport, "warning")) {
+        return {
+          verdict: "block",
+          reason:
+            "Review reported PASS but contains CRITICAL or WARNING findings. Contradictory evidence cannot authorise publication.",
+          steer:
+            "Address the blocking findings and re-run /pr-review for the exact HEAD.",
+        };
+      }
       // PARTIAL: only a truncated slice of the diff was reviewed, not the
       // whole change. A truncated PASS must never be indistinguishable from a
       // fully-reviewed PASS, so it does NOT stamp a token and blocks publish.

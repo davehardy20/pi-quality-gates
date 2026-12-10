@@ -17,6 +17,10 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
+import {
+	createReviewerExecution,
+	renderTaskTemplate,
+} from "../src/pr-gate/reviewer.js";
 import { createSdkReviewerLauncher } from "../src/pr-gate/reviewer-sdk-spawn.js";
 import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
@@ -476,10 +480,66 @@ function supervisedFixture(
 			config,
 			f.request.cwd,
 		);
-	return { ...f, resolveAuth, spawnProcess, run, config };
+	return {
+		...f,
+		resolveAuth,
+		spawnProcess,
+		run,
+		config,
+		ctx,
+		launcher,
+		attempt,
+	};
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("sends the exact budgeted literal prompt through private worker IPC", async () => {
+		const f = supervisedFixture();
+		f.spawnProcess.mockImplementation((...args) => {
+			const child = spawn(...args);
+			child.once("spawn", () => {
+				vi.spyOn(child, "send");
+			});
+			return child;
+		});
+		const literal =
+			"$& $' $` $$ {{TASK}} {{DIFF}} {{TEST_PLAN}} {{EXTRA_INSTRUCTIONS}} π\nnext line";
+		const promptsDir = fileURLToPath(
+			new URL("../src/pr-gate/prompts", import.meta.url),
+		);
+		const expected = renderTaskTemplate(
+			promptsDir,
+			literal,
+			["fixed.ts"],
+			literal,
+			literal,
+			literal,
+		);
+		const execution = createReviewerExecution({
+			getPromptsDir: () => promptsDir,
+			bindHostSpawner: f.launcher,
+		});
+		const result = await execution.runAttempt(
+			{
+				...f.attempt,
+				task: literal,
+				diff: literal,
+				testPlan: literal,
+				config: {
+					...f.config,
+					extraInstructions: literal,
+					maxReviewerPromptChars: expected.length,
+				},
+			},
+			f.ctx,
+		);
+		if (result.sidecarPath) roots.push(result.sidecarPath);
+		expect(result.report?.status).toBe("PASS");
+		const child = f.spawnProcess.mock.results[0].value;
+		expect(vi.mocked(child.send).mock.calls[0][0]).toMatchObject({
+			task: expected,
+		});
+	});
 	it("rejects a registry alias that resolves an eligible selector to the author model", async () => {
 		const f = supervisedFixture();
 		Object.assign(
