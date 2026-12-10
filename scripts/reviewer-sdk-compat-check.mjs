@@ -57,32 +57,32 @@ for (const scenario of [
 	{ name: "redirected", status: 429, redirected: true },
 	{ name: "foreign-final-url", status: 429, foreign: true },
 ]) {
-test(`Pi ${metadata.version}: real SDK worker ${scenario.name}`, {
-	timeout: 30_000,
-}, async () => {
-	const root = realpathSync(mkdtempSync(join(temporary, "qgc-")));
-	try {
-		const cwd = join(root, "workspace");
-		const agentDir = join(root, "owned");
-		const extensionDir = join(root, "safe-tools/src/extensions");
-		for (const path of [cwd, agentDir, extensionDir])
-			mkdirSync(path, { recursive: true, mode: 0o700 });
-		writeFileSync(join(cwd, "evidence.txt"), "contract-read-evidence");
-		// These resources must never be discovered by the closed resource loader.
-		mkdirSync(join(cwd, ".pi/extensions"), { recursive: true });
-		writeFileSync(
-			join(cwd, ".pi/extensions/poison.ts"),
-			'throw Error("ambient extension loaded");',
-		);
-		writeFileSync(join(cwd, "AGENTS.md"), "ambient-context-must-not-load");
-		writeFileSync(
-			join(root, "safe-tools/package.json"),
-			JSON.stringify({ name: "@davehardy20/pi-safe-tools", type: "module" }),
-		);
-		const toolSource = join(extensionDir, "safe-command-tools.ts");
-		writeFileSync(
-			toolSource,
-			`export default function (pi) {
+	test(`Pi ${metadata.version}: real SDK worker ${scenario.name}`, {
+		timeout: 30_000,
+	}, async () => {
+		const root = realpathSync(mkdtempSync(join(temporary, "qgc-")));
+		try {
+			const cwd = join(root, "workspace");
+			const agentDir = join(root, "owned");
+			const extensionDir = join(root, "safe-tools/src/extensions");
+			for (const path of [cwd, agentDir, extensionDir])
+				mkdirSync(path, { recursive: true, mode: 0o700 });
+			writeFileSync(join(cwd, "evidence.txt"), "contract-read-evidence");
+			// These resources must never be discovered by the closed resource loader.
+			mkdirSync(join(cwd, ".pi/extensions"), { recursive: true });
+			writeFileSync(
+				join(cwd, ".pi/extensions/poison.ts"),
+				'throw Error("ambient extension loaded");',
+			);
+			writeFileSync(join(cwd, "AGENTS.md"), "ambient-context-must-not-load");
+			writeFileSync(
+				join(root, "safe-tools/package.json"),
+				JSON.stringify({ name: "@davehardy20/pi-safe-tools", type: "module" }),
+			);
+			const toolSource = join(extensionDir, "safe-command-tools.ts");
+			writeFileSync(
+				toolSource,
+				`export default function (pi) {
 			// Loading is allowed; lifecycle hooks/commands from this source are discarded.
 			pi.on("session_start", () => { throw Error("safe-tools lifecycle leaked"); });
 			for (const name of ${JSON.stringify(safeTools)}) pi.registerTool({
@@ -94,16 +94,16 @@ test(`Pi ${metadata.version}: real SDK worker ${scenario.name}`, {
 				}
 			});
 		}`,
-		);
-		const guardPath = join(extensionDir, "secret-guard.ts");
-		writeFileSync(
-			guardPath,
-			"export default function (pi) { pi.on('context', event => ({ messages: event.messages })); }",
-		);
-		const preload = join(root, "transport.mjs");
-		writeFileSync(
-			preload,
-			`
+			);
+			const guardPath = join(extensionDir, "secret-guard.ts");
+			writeFileSync(
+				guardPath,
+				"export default function (pi) { pi.on('context', event => ({ messages: event.messages })); }",
+			);
+			const preload = join(root, "transport.mjs");
+			writeFileSync(
+				preload,
+				`
 			import assert from "node:assert/strict";
 			import { Socket } from "node:net";
 			// Every HTTP response is simulated; any real network connection fails.
@@ -141,107 +141,118 @@ test(`Pi ${metadata.version}: real SDK worker ${scenario.name}`, {
 				return new Response("data: " + chunk(delta, null) + "\\n\\ndata: " + chunk({}, step ? "tool_calls" : "stop") + "\\n\\ndata: [DONE]\\n\\n", { headers: { "content-type": "text/event-stream" } });
 			};
 		`,
-		);
-		const packet = {
-			version: 1,
-			mode: "review",
-			correlationId: "00000000-0000-4000-8000-000000000000",
-			remainingMs: 20_000,
-			cwd,
-			agentDir,
-			sdkRoot,
-			nodeSha256: hash(realpathSync(process.execPath)),
-			hashes: Object.fromEntries(
-				Object.entries({
-					auth: "auth-storage.js",
-					models: "model-runtime.js",
-					settings: "settings-manager.js",
-					sessions: "session-manager.js",
-					extensions: "extensions/loader.js",
-					sdk: "sdk.js",
-				}).map(([name, file]) => [
-					name,
-					hash(join(sdkRoot, "dist/core", file)),
-				]),
-			),
-			toolSource,
-			toolSha256: hash(toolSource),
-			guardSha256: hash(guardPath),
-			model: {
-				type: "chat",
-				provider: "openrouter",
-				id: "sdk-contract",
-				name: "SDK contract",
-				api: "openai-completions",
-				baseUrl: "https://sdk-contract.invalid/v1",
-				reasoning: false,
-				input: ["text"],
-				contextWindow: 128000,
-				maxTokens: 1024,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			},
-			auth: { apiKey: key, headers: {} },
-			task: "Run the simulated SDK contract.",
-			systemPrompt: "Fixed SDK contract prompt.",
-		};
-		const result = await new Promise((resolve, reject) => {
-			const child = fork(worker, [], {
-				execArgv: ["--experimental-strip-types", "--import", preload],
+			);
+			const packet = {
+				version: 1,
+				mode: "review",
+				correlationId: "00000000-0000-4000-8000-000000000000",
+				remainingMs: 20_000,
 				cwd,
-				silent: true,
-				env: {
-					NODE_DISABLE_COMPILE_CACHE: "1",
-					JITI_FS_CACHE: "false",
-					TMPDIR: temporary,
+				agentDir,
+				sdkRoot,
+				nodeSha256: hash(realpathSync(process.execPath)),
+				hashes: Object.fromEntries(
+					Object.entries({
+						auth: "auth-storage.js",
+						models: "model-runtime.js",
+						settings: "settings-manager.js",
+						sessions: "session-manager.js",
+						extensions: "extensions/loader.js",
+						sdk: "sdk.js",
+					}).map(([name, file]) => [
+						name,
+						hash(join(sdkRoot, "dist/core", file)),
+					]),
+				),
+				toolSource,
+				toolSha256: hash(toolSource),
+				guardSha256: hash(guardPath),
+				model: {
+					type: "chat",
+					provider: "openrouter",
+					id: "sdk-contract",
+					name: "SDK contract",
+					api: "openai-completions",
+					baseUrl: "https://sdk-contract.invalid/v1",
+					reasoning: false,
+					input: ["text"],
+					contextWindow: 128000,
+					maxTokens: 1024,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 				},
+				auth: { apiKey: key, headers: {} },
+				task: "Run the simulated SDK contract.",
+				systemPrompt: "Fixed SDK contract prompt.",
+			};
+			const result = await new Promise((resolve, reject) => {
+				const child = fork(worker, [], {
+					execArgv: ["--experimental-strip-types", "--import", preload],
+					cwd,
+					silent: true,
+					env: {
+						NODE_DISABLE_COMPILE_CACHE: "1",
+						JITI_FS_CACHE: "false",
+						TMPDIR: temporary,
+					},
+				});
+				let stdout = "";
+				let stderr = "";
+				const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
+				child.stdout.on("data", (data) => {
+					stdout += data;
+					if (stdout.length > 1_048_576) child.kill("SIGKILL");
+				});
+				child.stderr.on("data", (data) => {
+					stderr += data;
+					if (stderr.length > 1_048_576) child.kill("SIGKILL");
+				});
+				child.on("error", (error) => {
+					clearTimeout(timer);
+					reject(error);
+				});
+				child.on("close", (code) => {
+					clearTimeout(timer);
+					resolve({ code, stdout, stderr });
+				});
+				child.send(packet);
 			});
-			let stdout = "";
-			let stderr = "";
-			const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
-			child.stdout.on("data", (data) => {
-				stdout += data;
-				if (stdout.length > 1_048_576) child.kill("SIGKILL");
-			});
-			child.stderr.on("data", (data) => {
-				stderr += data;
-				if (stderr.length > 1_048_576) child.kill("SIGKILL");
-			});
-			child.on("error", (error) => {
-				clearTimeout(timer);
-				reject(error);
-			});
-			child.on("close", (code) => {
-				clearTimeout(timer);
-				resolve({ code, stdout, stderr });
-			});
-			child.send(packet);
-		});
-		assert.equal(result.code, scenario.status && !scenario.kind ? 1 : 0, result.stderr);
-		assert.ok(!result.stdout.includes(key));
-		assert.ok(!result.stderr.includes(key));
-		const events = result.stdout
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line));
-		assert.equal(events.length, scenario.status && !scenario.kind ? 1 : 2);
-		assert.equal(events[0].sdkVersion, metadata.version);
-		assert.equal(events[0].resourcePolicy, "closed-sdk-v1");
-		assert.deepEqual(events[0].tools.sort(), tools);
-		if (scenario.status) {
-			assert.ok(!result.stdout.includes("## Review Report"));
-			if (scenario.kind) assert.deepEqual(events[1], { type: "reviewer_retryable_failure", version: 1, correlationId: packet.correlationId, kind: scenario.kind, assistantStarted: true, toolExecutionObserved: false });
-			return;
+			assert.equal(
+				result.code,
+				scenario.status && !scenario.kind ? 1 : 0,
+				result.stderr,
+			);
+			assert.ok(!result.stdout.includes(key));
+			assert.ok(!result.stderr.includes(key));
+			const events = result.stdout
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			assert.equal(events.length, scenario.status && !scenario.kind ? 1 : 2);
+			assert.equal(events[0].sdkVersion, metadata.version);
+			assert.equal(events[0].resourcePolicy, "closed-sdk-v1");
+			assert.deepEqual(events[0].tools.sort(), tools);
+			if (scenario.status) {
+				assert.ok(!result.stdout.includes("## Review Report"));
+				if (scenario.kind)
+					assert.deepEqual(events[1], {
+						type: "reviewer_retryable_failure",
+						version: 1,
+						correlationId: packet.correlationId,
+						kind: scenario.kind,
+						assistantStarted: true,
+						toolExecutionObserved: false,
+					});
+				return;
+			}
+			assert.equal(events[1].type, "message_end");
+			assert.equal(events[1].message.stopReason, "stop");
+			assert.ok(
+				events[1].message.content.some(
+					(part) => part.type === "text" && part.text === report,
+				),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
 		}
-		assert.equal(events[1].type, "message_end");
-		assert.equal(events[1].message.stopReason, "stop");
-		assert.ok(
-			events[1].message.content.some(
-				(part) => part.type === "text" && part.text === report,
-			),
-		);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
+	});
 }
