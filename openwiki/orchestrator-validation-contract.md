@@ -1,6 +1,6 @@
 # Private orchestrator validation contract (inactive)
 
-`orchestrator-validation.ts` and `validation-runtime.ts` are private prerequisites
+`orchestrator-validation.ts`, `validation-runtime.ts` and `validation-plan.ts` are private prerequisites
 for required-validation activation. They have no production importers in this
 change. Exporting the existing local Vitest collection verifier adds no caller
 or behavior. These helpers grant no token or default bridge capability.
@@ -22,3 +22,9 @@ lifecycle ports. It does not start a reviewer, access credentials or establish
 compatibility with an external runtime. The separate activation must wire both
 bridges, dispatch, captured integrity/cleanup and the coordinator slot before
 required-validation proof can affect PASS. See [the proof foundation](required-validation-proof.md).
+
+The planner transport and owner proof matcher are pure private helpers with no
+production callers here. Data-only fixture support prepares later activation
+tests, including optional SDK receipt-tampering inputs; ordinary SDK tests keep
+their existing behavior. `validation-plan-contract.test.ts` exercises transport
+and fail-closed matching without authorizing any review.
