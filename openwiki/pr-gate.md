@@ -58,7 +58,8 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 | `other` | * | * | * | **noop** (pass through) |
 | `push`/`pr_create` | * | CRITICAL security | * | **escalate** (`requiresHumanAck: true`) |
 | `push`/`pr_create` | valid | status=PASS, `diffCoverage.truncated` | * | **block** (PARTIAL — partial coverage; no stamp) |
-| `push`/`pr_create` | valid | status=PASS, full/absent coverage | * | **allow** (+ stamps token) |
+| `push`/`pr_create` | valid | status=PASS with CRITICAL (non-security) or WARNING findings | * | **block** (contradictory evidence; no stamp) |
+| `push`/`pr_create` | valid | status=PASS, no CRITICAL/WARNING findings, full/absent coverage | * | **allow** (+ stamps token) |
 | `push`/`pr_create` | valid | ISSUES | * | **block** (fix loop steer) |
 | `push`/`pr_create` | valid | CANNOT_REVIEW | * | **block** (investigate) |
 | `push`/`pr_create` | valid | (none) | true | **allow** |
@@ -67,7 +68,7 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 | unrecognized | * | * | * | **block** (fail-closed) |
 
 **Invariants:**
-- The **only** way to `verdict = "allow"` is a PASS token for the exact HEAD sha, or a fresh PASS report (which also stamps the token).
+- The **only** way to `verdict = "allow"` is a PASS token for the exact HEAD sha, or a fresh full-coverage PASS report with no CRITICAL or WARNING findings (which also stamps the token).
 - CRITICAL security findings **always escalate** regardless of anything else.
 - Empty/malformed HEAD sha **always blocks**.
 - Unrecognised actions **always block** (fail-closed).
