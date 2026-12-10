@@ -43,6 +43,7 @@ import {
 } from "./push-gate-hook.js";
 import {
 	createReviewCoordinator,
+	type ReviewCoordinator,
 	type ReviewKickoffResult,
 } from "./review-coordinator.js";
 import { createReviewerExecution, type ReviewerExecution } from "./reviewer.js";
@@ -118,11 +119,19 @@ function sendPrReviewStatus(
 	state: PrGateState,
 	ctx: ExtensionContext,
 	reviewerBridge?: { getStatus: () => ReviewerBridgeStatus },
+	coordinator?: ReviewCoordinator,
 ): void {
 	const headSha = resolveHeadSha(ctx.cwd);
 	const hasPass = headSha ? state.tokens.hasPass(headSha) : false;
 	const status = reviewerBridge?.getStatus();
+	const reviewState = coordinator?.getStatus();
 	const pendingLines: string[] = [];
+	if (reviewState?.active) {
+		const run = reviewState.active;
+		pendingLines.push(
+			`Active PR review: ${run.runId} (HEAD ${run.headSha}, phase ${run.phase}, elapsed ${run.elapsedMs} ms)`,
+		);
+	}
 	if (status && status.pending.length > 0) {
 		pendingLines.push(
 			"Pending /pr-review requests:",
@@ -131,7 +140,7 @@ function sendPrReviewStatus(
 					`- ${p.requestId} (HEAD ${p.headSha.slice(0, 12) || "(unknown)"})`,
 			),
 		);
-	} else {
+	} else if (!reviewState?.active) {
 		pendingLines.push("Pending /pr-review requests: none");
 	}
 	const diagnosticLines: string[] = [];
@@ -154,6 +163,11 @@ function sendPrReviewStatus(
 			`Total PASS tokens: ${state.tokens.size}`,
 			...pendingLines,
 			...diagnosticLines,
+			...(reviewState?.lastTerminal
+				? [
+						`Last PR review: ${reviewState.lastTerminal.runId} ${reviewState.lastTerminal.phase} (${reviewState.lastTerminal.elapsedMs} ms)`,
+					]
+				: []),
 			...(state.lastRuntimeReceipt
 				? [
 						"Last SDK runtime receipt (diagnostic only; not attestation):",
@@ -171,6 +185,7 @@ function sendPrReviewStatus(
 			enabled: state.config.enabled,
 			tokenCount: state.tokens.size,
 			pendingRequests: status?.pending ?? [],
+			reviewState: reviewState ?? null,
 			lastDiagnostic: status?.lastDiagnostic ?? null,
 			runtimeReceipt: state.lastRuntimeReceipt ?? null,
 		},
@@ -318,6 +333,8 @@ export default function prGateExtension(
 					enabled: result.gateEnabled,
 					tokenCount: result.tokenCount,
 					startedAt: result.startedAt ?? null,
+					runId: result.runId ?? null,
+					run: result.run ?? null,
 				},
 			},
 			{ triggerTurn: false },
@@ -330,7 +347,7 @@ export default function prGateExtension(
 		handler: async (args, ctx: ExtensionContext) => {
 			const rawArgs = (args ?? "").trim();
 			if (rawArgs === "status" || rawArgs === "--status") {
-				sendPrReviewStatus(pi, state, ctx, orchestratorReviewer);
+				sendPrReviewStatus(pi, state, ctx, orchestratorReviewer, coordinator);
 				return;
 			}
 
@@ -345,11 +362,41 @@ export default function prGateExtension(
 		},
 	});
 
+	pi.registerCommand("pr-review-cancel", {
+		description:
+			"Cancel this session's active PR review; optional runId protects a successor run.",
+		handler: async (args) => {
+			const runId = (args ?? "").trim() || undefined;
+			if (runId && (runId.length > 128 || /\s/.test(runId))) {
+				pi.sendMessage(
+					{
+						customType: "pr-review-status",
+						content:
+							"Use /pr-review-cancel [runId] with one bounded run identity.",
+						display: true,
+					},
+					{ triggerTurn: false },
+				);
+				return;
+			}
+			const result = coordinator.cancelReview(runId);
+			pi.sendMessage(
+				{
+					customType: "pr-review-status",
+					content: result.message,
+					details: result,
+					display: true,
+				},
+				{ triggerTurn: false },
+			);
+		},
+	});
+
 	pi.registerCommand("pr-review-status", {
 		description:
 			"Show PR review gate status without running a review or treating status as a base ref.",
 		handler: async (_args, ctx: ExtensionContext) => {
-			sendPrReviewStatus(pi, state, ctx, orchestratorReviewer);
+			sendPrReviewStatus(pi, state, ctx, orchestratorReviewer, coordinator);
 		},
 	});
 

@@ -219,23 +219,25 @@ describe("createPrReviewDispatch", () => {
 
 	it("does not stamp when the review is aborted before stamping", async () => {
 		const controller = new AbortController();
-		controller.abort();
-		const runAttempt = vi.fn(async () => ({
-			report: {
-				status: "PASS" as const,
-				confidence: "HIGH" as const,
-				findings: [],
-				verified: [],
-				unverifiable: [],
-				testExecution: { status: "PASS" as const, summary: "passed" },
-				summary: "",
-			},
-			rawOutput: "## Review Report",
-			exitCode: 0,
-			timedOut: false,
-			stderr: "",
-			command: "pi ...",
-		}));
+		const runAttempt = vi.fn(async () => {
+			controller.abort();
+			return {
+				report: {
+					status: "PASS" as const,
+					confidence: "HIGH" as const,
+					findings: [],
+					verified: [],
+					unverifiable: [],
+					testExecution: { status: "PASS" as const, summary: "passed" },
+					summary: "",
+				},
+				rawOutput: "## Review Report",
+				exitCode: 0,
+				timedOut: false,
+				stderr: "",
+				command: "pi ...",
+			};
+		});
 		const tokens = createPassTokenStore();
 		const dispatch = createPrReviewDispatch({
 			isWorktreeClean: () => true,

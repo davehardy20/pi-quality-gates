@@ -48,7 +48,8 @@ pi -e /Users/dave/tools/pi-quality-gates
 | `/post-turn-linter-report [mode]` | Linter | Recover sidecar report: `metadata`/`preview`/`slice`/`full` |
 | `/post-turn-linter-status` | Linter | Show current linter state |
 | `/pr-review [baseRef]` | PR Gate | Run a PR review for the current HEAD |
-| `/pr-review-status` | PR Gate | Show PR review state |
+| `/pr-review-status` | PR Gate | Show active run, elapsed time and last terminal outcome |
+| `/pr-review-cancel [runId]` | PR Gate | Cancel this session’s active review and wait for cleanup |
 | `/pr-gate-status` | PR Gate | Show push gate state (enabled, gated actions, tokens) |
 | `/pr-gate-toggle [on\|off]` | PR Gate | Enable or disable the push gate |
 | `/quality-gates-status` | Both | Show package identity and debug info |

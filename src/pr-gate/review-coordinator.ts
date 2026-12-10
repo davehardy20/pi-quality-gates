@@ -19,6 +19,8 @@
  *    the sole publisher through gated safe tools.
  */
 
+import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -56,6 +58,8 @@ export interface ReviewKickoffResult {
 	tokenCount: number;
 	/** Epoch ms when the background dispatch kicked off (set iff started). */
 	startedAt?: number;
+	runId?: string;
+	run?: ReviewRunSnapshot;
 }
 
 export type ReviewKickoffStatus =
@@ -86,6 +90,8 @@ export interface StartReviewInput {
 	 * does not change gate or stamping behavior, preserving command/tool parity.
 	 */
 	origin: "command" | "tool";
+	/** Admission cancellation only; later tool completion does not cancel background work. */
+	signal?: AbortSignal;
 }
 
 export interface ReviewCoordinator {
@@ -97,242 +103,354 @@ export interface ReviewCoordinator {
 	startReview(input: StartReviewInput): ReviewKickoffResult;
 	/** Whether a background review is currently running. */
 	isInProgress(): boolean;
+	getStatus(): ReviewCoordinatorStatus;
+	cancelReview(runId?: string): ReviewCancelResult;
 	/** Stop completion delivery and release session/UI state after shutdown. */
 	dispose(): void;
 }
 
-/**
- * Create the shared review coordinator. The caller owns the single in-progress
- * flag and dispatch instance and injects them here so command and tool wrappers
- * share exactly one of each.
- */
+export interface ReviewRunSnapshot {
+	version: 1;
+	runId: string;
+	headSha: string;
+	/** Explicit/captured effective base, unknown until dispatch resolves it. */
+	baseRef: string | null;
+	startedAt: number;
+	elapsedMs: number;
+	phase:
+		| "preparing"
+		| "reviewing"
+		| "validating"
+		| "cancelling"
+		| "completed"
+		| "cancelled"
+		| "failed";
+	lastActivity: string;
+	completedAt?: number;
+	outcome?:
+		| "PASS"
+		| "ISSUES"
+		| "BLOCKED"
+		| "ESCALATION"
+		| "CANCELLED"
+		| "FAILED"
+		| "COMPLETED";
+}
+export interface ReviewCoordinatorStatus {
+	version: 1;
+	active: ReviewRunSnapshot | null;
+	lastTerminal: ReviewRunSnapshot | null;
+}
+export interface ReviewCancelResult {
+	status: "cancelling" | "cancelled" | "no-active" | "mismatched-run";
+	message: string;
+	run: ReviewRunSnapshot | null;
+}
+
+/** One lifetime/authority slot for both bridges, retained until dispatch cleanup. */
 export function createReviewCoordinator(
 	deps: ReviewCoordinatorDeps,
 ): ReviewCoordinator {
-	let inProgress = false;
 	let disposed = false;
-	let activeController: AbortController | undefined;
-
-	/** Local 24h start timestamp, e.g. "16:37", for kickoff messages. */
-	function formatStartTime(at: Date = new Date()): string {
-		const h = `${at.getHours()}`.padStart(2, "0");
-		const m = `${at.getMinutes()}`.padStart(2, "0");
-		return `${h}:${m}`;
-	}
-
-	function setStatus(ctx: ExtensionContext, text: string | undefined): void {
-		if (disposed) return;
-		if (ctx.hasUI) {
-			ctx.ui.setStatus("pr-review", text);
-		}
-	}
-
-	function runInBackground(params: {
-		ctx: ExtensionContext;
+	type Run = {
+		snapshot: ReviewRunSnapshot;
+		controller: AbortController;
 		state: PrGateState;
-		dispatchInput: PrReviewDispatchInput;
-		headSha: string;
-	}): void {
-		const { ctx, state, dispatchInput, headSha } = params;
-		const { pi } = deps;
-		const controller = new AbortController();
-		activeController = controller;
-		inProgress = true;
-		state.lastRuntimeReceipt = undefined;
-		function releaseReview(): void {
-			// A completion handler may immediately start another review. Only
-			// release this run; its finally must not clear the next run's state.
-			if (activeController !== controller) return;
-			activeController = undefined;
-			inProgress = false;
+		ctx: ExtensionContext;
+		monotonicStart: number;
+	};
+	let active: Run | undefined;
+	let lastTerminal: ReviewRunSnapshot | null = null;
+	const snapshot = (run: Run): ReviewRunSnapshot => ({
+		...run.snapshot,
+		elapsedMs: Math.max(0, Math.floor(performance.now() - run.monotonicStart)),
+	});
+	const getStatus = (): ReviewCoordinatorStatus => ({
+		version: 1,
+		active: active ? snapshot(active) : null,
+		lastTerminal: lastTerminal ? { ...lastTerminal } : null,
+	});
+	function setStatus(run: Run, text: string): void {
+		if (disposed || active !== run) return;
+		try {
+			if (run.ctx.hasUI) run.ctx.ui.setStatus("pr-review", text);
+		} catch {
+			/* UI delivery is not lifecycle authority. */
 		}
-		function sendCompletion(
-			message: Parameters<ExtensionAPI["sendMessage"]>[0],
-		): void {
-			releaseReview();
-			pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
+	}
+	function send(
+		message: Parameters<ExtensionAPI["sendMessage"]>[0],
+		triggerTurn: boolean,
+	): void {
+		try {
+			deps.pi.sendMessage(
+				message,
+				triggerTurn
+					? { triggerTurn: true, deliverAs: "followUp" }
+					: { triggerTurn: false },
+			);
+		} catch {
+			/* State survives terminal-delivery failure; no duplicate completion. */
 		}
-		setStatus(ctx, `PR review: running ${headSha.slice(0, 8) || "unknown"}`);
-		pi.sendMessage(
-			{
-				customType: "pr-review-status",
-				content: `PR review started for HEAD ${headSha}${dispatchInput.baseRef ? ` against ${dispatchInput.baseRef}` : ""}. This runs in the background and may take several minutes. Start time: ${formatStartTime()}.`,
-				details: {
-					headSha,
-					baseRef: dispatchInput.baseRef ?? null,
-					enabled: state.config.enabled,
-					tokenCount: state.tokens.size,
-					status: "running",
-					startedAt: Date.now(),
-				},
-				display: true,
-			},
-			{ triggerTurn: false },
+	}
+	function finish(
+		run: Run,
+		result?: PrReviewDispatchResult,
+		failed = false,
+	): void {
+		if (disposed || active !== run) return;
+		const cancelled = run.controller.signal.aborted;
+		if (cancelled) run.state.tokens.invalidate(run.snapshot.headSha);
+		const phase = cancelled ? "cancelled" : failed ? "failed" : "completed";
+		run.snapshot = {
+			...snapshot(run),
+			phase,
+			completedAt: Date.now(),
+			lastActivity: phase,
+			outcome: cancelled
+				? "CANCELLED"
+				: failed
+					? "FAILED"
+					: result?.escalated
+						? "ESCALATION"
+						: result?.stamped
+							? "PASS"
+							: result?.blocked
+								? "BLOCKED"
+								: result?.report?.status === "ISSUES"
+									? "ISSUES"
+									: "COMPLETED",
+		};
+		setStatus(
+			run,
+			`PR review: ${cancelled ? "cancelled" : failed ? "failed" : result?.stamped ? "PASS" : result?.escalated ? "escalation" : result?.blocked ? "blocked" : "complete"} ${run.snapshot.headSha.slice(0, 8)}`,
 		);
-		void (async () => {
-			try {
-				const result: PrReviewDispatchResult = await deps.dispatch.dispatch({
-					...dispatchInput,
-					signal: controller.signal,
-				});
-				if (disposed) return;
-				state.lastRuntimeReceipt = result.runtimeReceipt;
-				const statusText = result.stamped
-					? `PR review: PASS ${headSha.slice(0, 8)}`
-					: result.escalated
-						? `PR review: escalation ${headSha.slice(0, 8)}`
-						: result.blocked
-							? `PR review: blocked ${headSha.slice(0, 8)}`
-							: `PR review: complete ${headSha.slice(0, 8)}`;
-				setStatus(ctx, statusText);
-				sendCompletion({
-					customType: result.escalated
+		if (!cancelled) run.state.lastRuntimeReceipt = result?.runtimeReceipt;
+		lastTerminal = { ...run.snapshot };
+		active = undefined; // Cleanup settled; a completion listener may now start a successor.
+		send(
+			{
+				customType: cancelled
+					? "pr-review-cancelled"
+					: result?.escalated
 						? "pr-review-escalation"
-						: result.stamped
+						: result?.stamped
 							? "pr-review-pass"
 							: "pr-review-status",
-					content: result.message,
-					display: true,
-					details: {
-						headSha,
-						stamped: result.stamped,
-						escalated: result.escalated,
-						blocked: result.blocked,
-						verdict: result.report?.status ?? null,
-						confidence: result.report?.confidence ?? null,
-						enabled: state.config.enabled,
-						tokenCount: state.tokens.size,
-						runtimeReceipt: result.runtimeReceipt ?? null,
-					},
-				});
-			} catch (error) {
-				if (disposed) return;
-				const message = error instanceof Error ? error.message : String(error);
-				setStatus(ctx, `PR review: failed ${headSha.slice(0, 8) || "unknown"}`);
-				sendCompletion({
-					customType: "pr-review-status",
-					content: `PR review gate: review failed — ${message}`,
-					display: true,
-					details: {
-						headSha,
-						baseRef: dispatchInput.baseRef ?? null,
-						enabled: state.config.enabled,
-						tokenCount: state.tokens.size,
-						error: message,
-					},
-				});
-			} finally {
-				releaseReview();
-			}
-		})();
+				content: cancelled
+					? "PR review cancelled after cleanup. No PASS retained for this run."
+					: failed
+						? "PR review gate: review failed; inspect review status and retry."
+						: (result?.message ?? "PR review completed."),
+				display: true,
+				details: {
+					headSha: run.snapshot.headSha,
+					baseRef: run.snapshot.baseRef,
+					runId: run.snapshot.runId,
+					run: { ...run.snapshot },
+					stamped: !cancelled && Boolean(result?.stamped),
+					escalated: !cancelled && Boolean(result?.escalated),
+					blocked: cancelled || failed || Boolean(result?.blocked),
+					verdict: cancelled ? null : (result?.report?.status ?? null),
+					confidence: cancelled ? null : (result?.report?.confidence ?? null),
+					enabled: run.state.config.enabled,
+					tokenCount: run.state.tokens.size,
+					runtimeReceipt: cancelled ? null : (result?.runtimeReceipt ?? null),
+					...(failed ? { error: "Review dispatch failed." } : {}),
+				},
+			},
+			!cancelled,
+		);
 	}
-
 	return {
-		isInProgress: () => inProgress,
-		dispose(): void {
-			// Abort any in-flight host review first so its dispatch cannot stamp
-			// a PASS token after tokens.clear() runs during session shutdown.
-			activeController?.abort();
-			activeController = undefined;
-			disposed = true;
-			inProgress = false;
+		isInProgress: () => Boolean(active),
+		getStatus,
+		cancelReview(runId) {
+			if (!active) {
+				const previous =
+					lastTerminal?.phase === "cancelled" &&
+					(!runId || runId === lastTerminal.runId);
+				return {
+					status: previous ? "cancelled" : "no-active",
+					message: previous
+						? "PR review already cancelled."
+						: "No PR review is active.",
+					run: previous && lastTerminal ? { ...lastTerminal } : null,
+				};
+			}
+			if (runId && runId !== active.snapshot.runId)
+				return {
+					status: "mismatched-run",
+					message:
+						"The requested run is not the active PR review; nothing cancelled.",
+					run: snapshot(active),
+				};
+			const run = active;
+			run.snapshot.phase = "cancelling";
+			run.snapshot.lastActivity = "cancellation requested; awaiting cleanup";
+			run.state.tokens.invalidate(run.snapshot.headSha);
+			run.controller.abort(); // Synchronously revoke authority before returning.
+			setStatus(
+				run,
+				`PR review: cancelling ${run.snapshot.headSha.slice(0, 8)}`,
+			);
+			return {
+				status: "cancelling",
+				message:
+					"PR review cancellation requested; waiting for cleanup before another review can start.",
+				run: snapshot(run),
+			};
 		},
-		startReview(input: StartReviewInput): ReviewKickoffResult {
+		dispose() {
+			disposed = true;
+			if (active) {
+				active.state.tokens.invalidate(active.snapshot.headSha);
+				active.controller.abort();
+			}
+			active = undefined;
+			lastTerminal = null;
+		},
+		startReview(input) {
 			const { ctx, state, baseRef, origin } = input;
-			const headSha = deps.resolveHeadSha(ctx.cwd);
-			const hasPass = headSha ? state.tokens.hasPass(headSha) : false;
-			const base = {
-				headSha,
+			let base = {
+				headSha: "",
 				baseRef,
 				gateEnabled: state.config.enabled,
 				tokenCount: state.tokens.size,
 			};
-
-			if (disposed) {
-				return {
-					...base,
-					status: "blocked",
-					message:
-						"PR review gate: session is shutting down; review unavailable.",
-					started: false,
-				};
-			}
-
-			if (!state.config.enabled) {
-				return {
-					...base,
-					status: "disabled",
-					message:
-						"PR gate is disabled. Reviews are not required; publication is not gated.",
-					started: false,
-				};
-			}
-
-			// Revoke immediately, including kickoff refusals before dispatch runs.
-			if (baseRef && headSha) state.tokens.invalidate(headSha);
-
-			if (!isLinterClean(ctx)) {
-				return {
-					...base,
-					status: "blocked",
-					message:
-						"PR review gate: post-turn linter is not clean. Run /post-turn-linter-run on the changed files and wait for a clean status before requesting a review.",
-					started: false,
-				};
-			}
-
-			if (!headSha) {
-				return {
-					...base,
-					status: "blocked",
-					message:
-						"PR review gate: could not resolve HEAD sha. Resolve HEAD (commit something) before requesting a review.",
-					started: false,
-				};
-			}
-
-			if (inProgress) {
-				return {
-					...base,
-					status: "in-progress",
-					message:
-						"PR review is already running. Wait for the current review to finish before starting another.",
-					started: false,
-				};
-			}
-
-			if (hasPass && !baseRef) {
-				return {
-					...base,
-					status: "already-passed",
-					message: `HEAD ${headSha} already has a PASS token. Push/pr_create will be allowed.`,
-					started: false,
-				};
-			}
-
-			// Eligible — kick off the shared background dispatch.
-			const { pi } = deps;
-			runInBackground({
-				ctx,
-				state,
-				dispatchInput: {
-					ctx,
-					state,
-					pi,
-					baseRef,
-					isReReview: Boolean(baseRef),
-				},
-				headSha,
-			});
-
-			const source = origin === "tool" ? "pr_review" : "/pr-review";
-			return {
+			const blocked = (message: string): ReviewKickoffResult => ({
 				...base,
-				status: "started",
-				message: `PR review started for HEAD ${headSha}${baseRef ? ` against ${baseRef}` : ""} via ${source}. It runs in the background through the configured reviewer bridge (default host; orchestrator verifier child when PI_PR_REVIEW_BRIDGE=orchestrator — still host-side, never an Apple container). Do NOT publish yet — wait for the pr-review-pass message / re-check before calling git_safe push or gh_safe pr_create. Start time: ${formatStartTime()}.`,
-				started: true,
-				startedAt: Date.now(),
-			};
+				status: "blocked",
+				message,
+				started: false,
+			});
+			// Check before HEAD/admission/checkout/auth; background lifetime is explicit.
+			if (input.signal?.aborted)
+				return blocked(
+					"PR review request was already cancelled; nothing started.",
+				);
+			if (disposed)
+				return blocked(
+					"PR review gate: session is shutting down; review unavailable.",
+				);
+			try {
+				if (active)
+					return {
+						...base,
+						headSha: active.snapshot.headSha,
+						baseRef: active.snapshot.baseRef ?? undefined,
+						status: "in-progress",
+						message:
+							"PR review is already running or cancelling. Wait for cleanup before starting another.",
+						started: false,
+						runId: active.snapshot.runId,
+						run: snapshot(active),
+					};
+				const headSha = deps.resolveHeadSha(ctx.cwd);
+				base = { ...base, headSha };
+				if (!state.config.enabled)
+					return {
+						...base,
+						status: "disabled",
+						message:
+							"PR gate is disabled. Reviews are not required; publication is not gated.",
+						started: false,
+					};
+				if (baseRef && headSha) state.tokens.invalidate(headSha);
+				if (!isLinterClean(ctx))
+					return blocked(
+						"PR review gate: post-turn linter is not clean. Run /post-turn-linter-run and wait for a clean status before requesting a review.",
+					);
+				if (!headSha)
+					return blocked(
+						"PR review gate: could not resolve HEAD sha. Resolve HEAD (commit something) before requesting a review.",
+					);
+				if (state.tokens.hasPass(headSha) && !baseRef)
+					return {
+						...base,
+						status: "already-passed",
+						message: `HEAD ${headSha} already has a PASS token. Push/pr_create will be allowed.`,
+						started: false,
+					};
+				const run: Run = {
+					controller: new AbortController(),
+					state,
+					ctx,
+					monotonicStart: performance.now(),
+					snapshot: {
+						version: 1,
+						runId: randomUUID(),
+						headSha,
+						baseRef: baseRef?.slice(0, 256) ?? null,
+						startedAt: Date.now(),
+						elapsedMs: 0,
+						phase: "preparing",
+						lastActivity: "preparing review",
+					},
+				};
+				active = run;
+				lastTerminal = null;
+				state.lastRuntimeReceipt = undefined;
+				setStatus(run, `PR review: running ${headSha.slice(0, 8)}`);
+				send(
+					{
+						customType: "pr-review-status",
+						content: `PR review started for HEAD ${headSha}${baseRef ? ` against ${baseRef}` : ""}. This runs in the background and may take several minutes.`,
+						details: {
+							headSha,
+							baseRef: baseRef ?? null,
+							enabled: state.config.enabled,
+							tokenCount: state.tokens.size,
+							status: "running",
+							startedAt: run.snapshot.startedAt,
+							runId: run.snapshot.runId,
+							run: snapshot(run),
+						},
+						display: true,
+					},
+					false,
+				);
+				void (async () => {
+					try {
+						const result = await deps.dispatch.dispatch({
+							ctx,
+							state,
+							pi: deps.pi,
+							baseRef,
+							isReReview: Boolean(baseRef),
+							capturedHeadSha: headSha,
+							signal: run.controller.signal,
+							onProgress: (progress) => {
+								if (disposed || active !== run || run.controller.signal.aborted)
+									return;
+								run.snapshot.phase = progress.phase;
+								run.snapshot.lastActivity =
+									progress.phase === "preparing"
+										? "preparing review"
+										: "review and validation running";
+								if (progress.baseRef)
+									run.snapshot.baseRef = progress.baseRef.slice(0, 256);
+							},
+						});
+						finish(run, result);
+					} catch {
+						finish(run, undefined, true);
+					}
+				})();
+				return {
+					...base,
+					status: "started",
+					message: `PR review started for HEAD ${headSha} via ${origin === "tool" ? "pr_review" : "/pr-review"}. It runs in the background through the configured reviewer bridge. Do NOT publish yet — wait for pr-review-pass and verify its HEAD.`,
+					started: true,
+					startedAt: run.snapshot.startedAt,
+					runId: run.snapshot.runId,
+					run: snapshot(run),
+				};
+			} catch {
+				return blocked(
+					"PR review gate: could not prepare the review; nothing started.",
+				);
+			}
 		},
 	};
 }
