@@ -796,6 +796,7 @@ export function createPrReviewDispatch(
 			...(!requiredProofAccepted
 				? {
 						stderr:
+							result.stderr ||
 							"Required machine-owned validation proof is missing or incomplete (NOT_RUN).",
 					}
 				: {}),

@@ -103,7 +103,10 @@ describe("machine-owned proof at the final dispatch boundary", () => {
 				if (mode === "incomplete-count") proof.validation.completedCount = 0;
 				if (mode === "failed-count") proof.validation.failedCount = 1;
 				if (mode === "status") proof.validation.status = "NOT_RUN";
-				if (mode === "exit") r.exitCode = 1;
+				if (mode === "exit") {
+					r.exitCode = 1;
+					r.stderr = "inert transport diagnostic";
+				}
 				if (mode === "termination") r.terminationConfirmed = false;
 				if (mode === "unknown-termination") delete r.terminationConfirmed;
 				if (mode === "overflow") r.outputOverflowed = true;
@@ -113,5 +116,7 @@ describe("machine-owned proof at the final dispatch boundary", () => {
 			expect(result.stamped).toBe(false);
 			expect(result.blocked).toBe(true);
 			expect(state.tokens.size).toBe(0);
+			if (mode === "exit")
+				expect(result.message).toContain("inert transport diagnostic");
 		});
 });
