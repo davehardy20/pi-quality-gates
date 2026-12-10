@@ -260,3 +260,12 @@ show emitted and original entries can have different outcomes. Output records re
 phase evidence. It does not install dependencies, call a model or publish.
 This optional integration supplements the deterministic planner tests; run it
 again against merged source for acceptance.
+
+### Inactive required-validation contracts
+
+`npx vitest run test/required-validation.test.ts` exercises the private inert
+manifest, collector, reconciliation and supervisor-observer contracts. It uses
+fabricated trusted tool ports, without an SDK, credentials, provider or command
+execution. There are no production callers or PASS-token effects yet. See
+[the inactive proof foundation](required-validation-proof.md) for its trust
+boundary, bounds and the separate activation requirements.
