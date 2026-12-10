@@ -1002,6 +1002,15 @@ export function createPrReviewDispatch(
 					tokens: state.tokens,
 					reviewReport: report,
 				});
+				if (decision.verdict !== "allow") {
+					return {
+						report: { ...report, status: "CANNOT_REVIEW" },
+						stamped: false,
+						escalated: decision.verdict === "escalate",
+						blocked: true,
+						message: `PR review result refused for HEAD ${headSha}: ${decision.reason ?? "The gate did not authorise publication."}\n\n${formatReportForDisplay(report)}`,
+					};
+				}
 				return {
 					report,
 					stamped: decision.verdict === "allow",

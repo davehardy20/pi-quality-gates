@@ -339,25 +339,24 @@ export function renderTaskTemplate(
 
   const trimmedExtraInstructions = extraInstructions?.trim();
 
-  return template
-    .replace(/\{\{TASK\}\}/g, task || "(no task description available)")
-    .replace(
-      /\{\{FILES\}\}/g,
+  const values: Record<string, string> = {
+    TASK: task || "(no task description available)",
+    FILES:
       files.length > 0
-        ? files.map((f) => `- \`${f}\``).join("\n")
+        ? files.map((file) => `- \`${file}\``).join("\n")
         : "(no changed files)",
-    )
-    .replace(/\{\{DIFF\}\}/g, diff || "(no diff available)")
-    .replace(
-      /\{\{TEST_PLAN\}\}/g,
-      testPlan ?? "(no test execution plan available)",
-    )
-    .replace(
-      /\{\{EXTRA_INSTRUCTIONS\}\}/g,
-      trimmedExtraInstructions
-        ? `\n## Extra Instructions\n\n${trimmedExtraInstructions}\n`
-        : "",
-    );
+    DIFF: diff || "(no diff available)",
+    TEST_PLAN: testPlan ?? "(no test execution plan available)",
+    EXTRA_INSTRUCTIONS: trimmedExtraInstructions
+      ? `\n## Extra Instructions\n\n${trimmedExtraInstructions}\n`
+      : "",
+  };
+  // Substitute only the original template. A callback preserves replacement
+  // metacharacters and never recursively interprets inserted repository text.
+  return template.replace(
+    /\{\{(TASK|FILES|DIFF|TEST_PLAN|EXTRA_INSTRUCTIONS)\}\}/g,
+    (_placeholder, field: string) => values[field],
+  );
 }
 
 export function createReviewerExecution(

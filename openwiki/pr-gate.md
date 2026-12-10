@@ -43,7 +43,7 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 | `size` | Count |
 
 **Token lifecycle:**
-1. **Created**: source dispatch owns final authorization through `decidePushGate`, which stamps a token when a `reviewReport` with `status === "PASS"` arrives (full coverage, not truncated).
+1. **Created**: source dispatch owns final authorization through `decidePushGate`, which stamps a token when a `reviewReport` with `status === "PASS"` arrives (full coverage, not truncated, and no CRITICAL or WARNING findings). A contradictory PASS is refused; CRITICAL security findings still escalate, and NIT-only PASS remains valid.
 2. **Checked**: `push-gate-hook` calls `decidePushGate` which checks `tokens.hasPass(headSha)`.
 3. **Invalidated**: when a new review report arrives for the same sha (`decidePushGate` calls `tokens.invalidate(headSha)` before evaluating it — CRITICAL/ISSUES/CANNOT_REVIEW/PARTIAL outcomes can no longer be rescued by a previously stamped PASS), on an explicit base-ref re-review, and automatically when HEAD changes (new commit = new sha, old token doesn't match). No persistence — session reload clears all tokens (fail-safe default: re-review required).
 
@@ -58,7 +58,8 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 | `other` | * | * | * | **noop** (pass through) |
 | `push`/`pr_create` | * | CRITICAL security | * | **escalate** (`requiresHumanAck: true`) |
 | `push`/`pr_create` | valid | status=PASS, `diffCoverage.truncated` | * | **block** (PARTIAL — partial coverage; no stamp) |
-| `push`/`pr_create` | valid | status=PASS, full/absent coverage | * | **allow** (+ stamps token) |
+| `push`/`pr_create` | valid | status=PASS with CRITICAL (non-security) or WARNING findings | * | **block** (contradictory evidence; no stamp) |
+| `push`/`pr_create` | valid | status=PASS, no CRITICAL/WARNING findings, full/absent coverage | * | **allow** (+ stamps token) |
 | `push`/`pr_create` | valid | ISSUES | * | **block** (fix loop steer) |
 | `push`/`pr_create` | valid | CANNOT_REVIEW | * | **block** (investigate) |
 | `push`/`pr_create` | valid | (none) | true | **allow** |
@@ -67,7 +68,7 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 | unrecognized | * | * | * | **block** (fail-closed) |
 
 **Invariants:**
-- The **only** way to `verdict = "allow"` is a PASS token for the exact HEAD sha, or a fresh PASS report (which also stamps the token).
+- The **only** way to `verdict = "allow"` is a PASS token for the exact HEAD sha, or a fresh full-coverage PASS report with no CRITICAL or WARNING findings (which also stamps the token).
 - CRITICAL security findings **always escalate** regardless of anything else.
 - Empty/malformed HEAD sha **always blocks**.
 - Unrecognised actions **always block** (fail-closed).
@@ -130,6 +131,12 @@ attestation requirement for them. Tool allowlists and `--no-session` alone are
 not an OS sandbox.
 
 ## Reviewer engine
+
+Task-template placeholders are substituted once over the original template.
+Inserted task, file, diff, validation-plan and extra-instruction text remains
+literal, including dollar replacement sequences and placeholder-looking text.
+The final rendered prompt is the string checked against the prompt budget and
+passed to the SDK worker over private IPC.
 
 `src/pr-gate/index.ts` selects the reviewer execution bridge at startup
 (`PrReviewerBridgeMode`, env `PI_PR_REVIEW_BRIDGE`). The **default `host`
