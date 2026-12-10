@@ -164,7 +164,7 @@ function canonicalFile(root: string, value: unknown): string {
 	return identity;
 }
 
-function collectedRequiredFile(
+export function collectedRequiredFile(
 	value: unknown,
 	call: RequiredVitestCall & { root: string; identity: string },
 ): boolean {
