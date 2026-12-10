@@ -237,3 +237,23 @@ npm run test
 If you change gate decision logic: add cases to `test/pr-gate-gate-decision.test.ts`.
 If you change report format: update `test/reviewer.test.ts` and the prompt in `src/pr-gate/prompts/system.md`.
 If you change adapter behaviour: add characterization-style tests following `test/markdownlint-characterization.test.ts` patterns.
+
+### Cross-repository compiled Node contract
+
+After building both checkouts, run the optional local contract against the
+**merged** safe-tools prerequisite (supply its exact merge SHA):
+
+```bash
+PI_SAFE_TOOLS_ROOT=/path/to/pi-safe-tools \
+PI_SAFE_TOOLS_EXPECTED_HEAD=<40-character-merge-sha> \
+node scripts/reviewer-node-prebuild-check.mjs
+```
+
+The script refuses another safe-tools revision. It generates audited literal
+Git fixtures, creates the normal owned captured checkout, plans the emitted
+Node call and executes the actual built safe runner. It asserts fresh output
+exists only in that checkout, source bytes remain unchanged, and a compiler
+failure records tests as `not-run`. Output records revision IDs and bounded
+phase evidence. It does not install dependencies, call a model or publish.
+This optional integration supplements the deterministic planner tests; run it
+again against merged source for acceptance.
