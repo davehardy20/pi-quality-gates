@@ -9,6 +9,7 @@ import {
 	hasCompiledNodeTests,
 	mapCompiledNodeTest,
 } from "./compiled-node-tests.js";
+import { createCompilerSelectionBudget } from "./compiler-selection.js";
 import { routeVitestTests } from "./vitest-routing.js";
 import { discoverWorkspaceValidationProjects } from "./workspace-validation.js";
 
@@ -498,6 +499,7 @@ function buildTestCommands(
 
 	switch (ecosystem) {
 		case "typescript": {
+			const compilerSelectionBudget = createCompilerSelectionBudget();
 			const workspace = discoverWorkspaceValidationProjects(cwd);
 			const packageDirs = [...workspace.packages].sort(
 				(a, b) => b.length - a.length,
@@ -561,7 +563,12 @@ function buildTestCommands(
 							.join("/")
 					: test.file;
 				const file = compiled
-					? mapCompiledNodeTest(workspace.root, test.packageCwd, source)
+					? mapCompiledNodeTest(
+							workspace.root,
+							test.packageCwd,
+							source,
+							compilerSelectionBudget,
+						)
 					: source;
 				const route = routing.routes.get(test.file);
 				const cmdArgs = loader

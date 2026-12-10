@@ -783,6 +783,11 @@ package. Unknown emit mappings, escaping paths, project references, no emit,
 declaration-only output, combined bundles, linked compiler configurations/test
 sources and unsupported script grammar refuse
 with a reason. Repository scripts/configuration are never evaluated by planning.
+Wildcard selection uses a bounded TypeScript-style component matcher rather
+than generic globs: hidden/minified files, implicit dependency directories,
+literal exceptions, exclusion prefixes and sibling extension priority are
+checked against compiler parser oracles. One shared plan budget bounds wildcard
+work; exhaustion and invalid trailing recursive includes refuse before review.
 The compiler invocation remains the existing trusted bare `tsc`, without flags
 or an alternate project option.
 

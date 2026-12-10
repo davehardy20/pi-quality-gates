@@ -8,6 +8,10 @@ import {
 	mapCompiledNodeTest,
 } from "../src/pr-gate/compiled-node-tests.js";
 import {
+	createCompilerSelectionBudget,
+	matchesCompilerSelection,
+} from "../src/pr-gate/compiler-selection.js";
+import {
 	formatTestExecutionPlan,
 	recommendTestCommands,
 } from "../src/pr-gate/test-execution.js";
@@ -50,6 +54,177 @@ afterEach(() => {
 const policy = parseReviewValidationPolicy({});
 
 describe("static compiled Node review plans", () => {
+	it("treats metacharacters in the declaring directory as literal paths", () => {
+		const root = fixture();
+		const selected = path.join(root, "project[1]");
+		put(
+			root,
+			"project[1]/tsconfig.json",
+			'{"compilerOptions":{"rootDir":".","outDir":"build"},"include":["test/**/*"]}',
+		);
+		put(root, "project[1]/test/a.test.ts", "export {};");
+		const parsed = ts.getParsedCommandLineOfConfigFile(
+			path.join(selected, "tsconfig.json"),
+			{},
+			{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+		);
+		expect(parsed?.fileNames).toContain(path.join(selected, "test/a.test.ts"));
+		expect(mapCompiledNodeTest(root, selected, "test/a.test.ts")).toBe(
+			"build/test/a.test.js",
+		);
+	});
+	it.each([
+		["test/a.min.js", ["test/**/*"], undefined, false],
+		["test/a.min.js", ["test/*.min.js"], [], true],
+		["test/a.min.js", ["test/a.min.*"], [], true],
+		["test/node_modules/a.test.js", ["test/**/*"], undefined, false],
+		["test/nested/bower_components/a.test.js", ["test/**/*"], [], false],
+		[
+			"test/nested/jspm_packages/a.test.js",
+			["test/n?sted/**/*"],
+			["test/.hidden/**/*"],
+			false,
+		],
+		["test/nested/node_modules/a.test.js", ["test/**/a.test.js"], [], false],
+		["test/node_modules/a.test.js", ["test/node_modules/**/*"], [], true],
+		["node_modules/a.test.js", ["node_modules/**/*"], undefined, true],
+	] as const)(
+		"matches compiler wildcard rules for %s (%j,%j)",
+		(file, include, exclude, input) => {
+			const root = fixture({ allowJs: true });
+			put(root, file, "export {};");
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { rootDir: ".", outDir: "build", allowJs: true },
+					include,
+					...(exclude ? { exclude } : {}),
+				}),
+			);
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.fileNames.includes(path.join(root, file))).toBe(input);
+			expect(mapCompiledNodeTest(root, root, file)).toBe(
+				input ? `build/${file}` : file,
+			);
+		},
+	);
+	it("literal files explicitly include minified/dependency entries", () => {
+		const root = fixture({ allowJs: true });
+		const file = "node_modules/a.min.js";
+		put(root, file, "export {};");
+		put(
+			root,
+			"tsconfig.json",
+			JSON.stringify({
+				compilerOptions: { rootDir: ".", outDir: "build", allowJs: true },
+				files: [file],
+				include: [],
+			}),
+		);
+		const parsed = ts.getParsedCommandLineOfConfigFile(
+			path.join(root, "tsconfig.json"),
+			{},
+			{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+		);
+		expect(parsed?.fileNames).toContain(path.join(root, file));
+		expect(mapCompiledNodeTest(root, root, file)).toBe(`build/${file}`);
+	});
+	it.each([undefined, []])(
+		"preserves default declaration-output exclusions unless explicitly replaced (%j)",
+		(exclude) => {
+			const root = fixture();
+			const file = "types/a.test.ts";
+			put(root, file, "export {};");
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: {
+						rootDir: ".",
+						outDir: "build",
+						declaration: true,
+						declarationDir: "types",
+					},
+					include: ["types/**/*"],
+					...(exclude ? { exclude } : {}),
+				}),
+			);
+			const parsed = ts.getParsedCommandLineOfConfigFile(
+				path.join(root, "tsconfig.json"),
+				{},
+				{ ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} },
+			);
+			expect(parsed?.fileNames.includes(path.join(root, file))).toBe(
+				exclude !== undefined,
+			);
+			if (exclude)
+				expect(mapCompiledNodeTest(root, root, file)).toBe(
+					"build/types/a.test.js",
+				);
+			else
+				expect(() => mapCompiledNodeTest(root, root, file)).toThrow(/excluded/);
+		},
+	);
+	it("refuses trailing recursive includes and parent traversal after recursive wildcards", () => {
+		const root = fixture();
+		for (const include of [["test/**"], ["test/**/../test/*"]]) {
+			put(
+				root,
+				"tsconfig.json",
+				JSON.stringify({
+					compilerOptions: { rootDir: ".", outDir: "build" },
+					include,
+				}),
+			);
+			expect(() => mapCompiledNodeTest(root, root, "test/a.test.ts")).toThrow(
+				/recursive/,
+			);
+		}
+	});
+	it("bounds adversarial wildcard work with one shared plan budget", () => {
+		const root = fixture();
+		const budget = createCompilerSelectionBudget();
+		expect(() =>
+			matchesCompilerSelection(
+				`${"*a".repeat(400)}.ts`,
+				root,
+				path.join(root, `${"a".repeat(4000)}.ts`),
+				"include",
+				budget,
+			),
+		).toThrow(/work budget/);
+		const shared = { remaining: 1 };
+		expect(() =>
+			mapCompiledNodeTest(root, root, "test/a.test.ts", shared),
+		).toThrow();
+	});
+	it("shares the work bound across all changed tests instead of resetting for each file", () => {
+		const root = fixture();
+		put(
+			root,
+			"tsconfig.json",
+			JSON.stringify({
+				compilerOptions: { rootDir: ".", outDir: "build" },
+				include: Array.from({ length: 64 }, () => "test/**/*"),
+			}),
+		);
+		const files = Array.from(
+			{ length: 200 },
+			(_, i) => `test/fixture${i}.test.ts`,
+		);
+		for (const file of files) put(root, file, "export {};");
+		expect(mapCompiledNodeTest(root, root, files[0])).toBe(
+			"build/test/fixture0.test.js",
+		);
+		expect(() => recommendTestCommands(files, root, policy)).toThrow(
+			/work budget/,
+		);
+	});
 	it.each(["test/*", "test/nested", "**/nested", "test/n*"])(
 		"excludes descendants of directory pattern %s like TypeScript",
 		(pattern) => {

@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Minimatch } from "minimatch";
+import {
+	type CompilerSelectionBudget,
+	createCompilerSelectionBudget,
+	matchesCompilerSelection,
+} from "./compiler-selection.js";
 
 const MAX_FILE = 64 * 1024;
 const MAX_TOTAL = 256 * 1024;
@@ -214,6 +218,7 @@ function selectedBy(
 	defaults?: string[],
 	defaultDirectory = root,
 	kind: "files" | "include" | "exclude" = "include",
+	budget = createCompilerSelectionBudget(),
 ): boolean {
 	const patterns = declared?.value ?? defaults;
 	if (!Array.isArray(patterns) || patterns.length > 64)
@@ -240,32 +245,7 @@ function selectedBy(
 					throw new Error("Node compiler files must be literal.");
 				return path.resolve(source) === target;
 			}
-			// Match the same normalized declaring-directory identity as tsc;
-			// leading ./, redundant separators and literal .. segments are aliases.
-			const normalized = path
-				.relative(directory, target)
-				.split(path.sep)
-				.join("/");
-			const selection = !normalized
-				? "**/*"
-				: /[*?]/.test(normalized) || path.extname(normalized)
-					? normalized
-					: `${normalized}/**/*`;
-			const matcher = new Minimatch(selection, {
-				dot: kind === "exclude",
-				nobrace: true,
-				noext: true,
-				nocomment: true,
-				nonegate: true,
-			});
-			const parts = path.relative(directory, source).split(path.sep);
-			// TypeScript excludes a matched directory and all descendants, even
-			// when the pattern itself ends in a single-level wildcard.
-			return kind === "exclude"
-				? parts.some((_, index) =>
-						matcher.match(parts.slice(0, index + 1).join("/")),
-					)
-				: matcher.match(parts.join("/"));
+			return matchesCompilerSelection(pattern, directory, source, kind, budget);
 		})
 		.some(Boolean);
 }
@@ -321,6 +301,7 @@ export function mapCompiledNodeTest(
 	repository: string,
 	cwd: string,
 	file: string,
+	selectionBudget: CompilerSelectionBudget = createCompilerSelectionBudget(),
 ): string {
 	const root = fs.realpathSync(repository);
 	const packageRoot = fs.realpathSync(cwd);
@@ -355,6 +336,18 @@ export function mapCompiledNodeTest(
 	const rootDir = directoryOption(root, options.rootDir, "rootDir");
 	const outDir = directoryOption(root, options.outDir, "outDir");
 	existingParent(packageRoot, outDir);
+	const defaultExcludes: Declared = {
+		directory: packageRoot,
+		value: [
+			outDir,
+			...(options.declarationDir
+				? [directoryOption(root, options.declarationDir, "declarationDir")]
+				: []),
+		].map(
+			(directory) =>
+				path.relative(packageRoot, directory).split(path.sep).join("/") || ".",
+		),
+	};
 	const logicalSource = path.resolve(packageRoot, file);
 	const source = fs.realpathSync(logicalSource);
 	if (source !== logicalSource)
@@ -365,7 +358,15 @@ export function mapCompiledNodeTest(
 		throw new Error("Node test is outside the proven compiler source scope.");
 	const selectionFor = (file: string) => {
 		const explicit = config.files
-			? selectedBy(root, file, config.files, undefined, packageRoot, "files")
+			? selectedBy(
+					root,
+					file,
+					config.files,
+					undefined,
+					packageRoot,
+					"files",
+					selectionBudget,
+				)
 			: false;
 		const included = selectedBy(
 			root,
@@ -373,14 +374,17 @@ export function mapCompiledNodeTest(
 			config.include,
 			config.files ? [] : ["**/*"],
 			packageRoot,
+			"include",
+			selectionBudget,
 		);
 		const excluded = selectedBy(
 			root,
 			file,
-			config.exclude,
-			["node_modules", "bower_components", "jspm_packages"],
+			config.exclude ?? defaultExcludes,
+			[],
 			packageRoot,
 			"exclude",
+			selectionBudget,
 		);
 		return { explicit, selected: explicit || (included && !excluded) };
 	};
