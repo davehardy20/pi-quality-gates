@@ -327,7 +327,8 @@ describe("static compiled Node review plans", () => {
 			"tsconfig.json",
 			JSON.stringify({
 				compilerOptions: { rootDir: ".", outDir: "build" },
-				include: Array.from({ length: 64 }, () => "test/**/*"),
+				// Exceed the shared quota even with CI's shallow temporary roots.
+				include: Array.from({ length: 64 }, () => "test/**/fixture*.test.ts"),
 			}),
 		);
 		const files = Array.from(
