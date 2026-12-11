@@ -438,6 +438,147 @@ describe("post-turn linter state transitions", () => {
 		).toBe(true);
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
+	it.each([false, true])(
+		"invalidates project authority and retains prior findings across queue finalization (%s)",
+		async (priorFinding) => {
+			vi.useFakeTimers();
+			const files = Array.from(
+				{ length: 1001 },
+				(_, i) => `/repo/${String(i).padStart(4, "0")}.ts`,
+			);
+			const store = queueLedger();
+			let hold = false;
+			let entered!: () => void;
+			let release!: () => void;
+			const entering = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const ledger: OverflowLedger = {
+				...store,
+				complete: async (...args) => {
+					const next = await store.complete(...args);
+					if (hold) {
+						entered();
+						await gate;
+					}
+					return next;
+				},
+			};
+			let wholeProject = !priorFinding;
+			let seedFinding = priorFinding;
+			const f = await fixture(
+				async (paths) =>
+					seedFinding
+						? {
+								...findings(paths),
+								cleanFiles: paths,
+								affectedFiles: [b],
+								report: `${b}:1:1 PRIOR-PROJECT`,
+								projectValidations: [
+									{ root: "/repo", key: "project", clean: false },
+								],
+							}
+						: {
+								...clean(paths),
+								projectValidations: wholeProject
+									? [{ root: "/repo", key: "project", clean: true }]
+									: [],
+							},
+				0,
+				{ cwd: "/repo", overflowLedger: ledger },
+			);
+			if (priorFinding) {
+				await f.turn([a]);
+				seedFinding = false;
+			}
+			await f.queue(files);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			wholeProject = true;
+			hold = true;
+			const finishing = f.orchestrator.onTurnEnd(f.ctx as never);
+			await entering;
+			await f.orchestrator.onToolExecutionStart(
+				{
+					toolCallId: "late-project-write",
+					toolName: "write",
+					args: { path: "/repo/unsubmitted.ts" },
+				},
+				f.ctx as never,
+			);
+			release();
+			await finishing;
+			hold = false;
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			if (priorFinding)
+				expect(f.messages.at(-1)?.details).toMatchObject({
+					unresolvedFiles: expect.arrayContaining([
+						expect.objectContaining({
+							file: b,
+							projects: [{ root: "/repo", key: "project" }],
+						}),
+					]),
+				});
+			wholeProject = false;
+			await f.manual(`${files[1000]} --no-fix`);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.orchestrator.onToolExecutionEnd(
+				{ toolCallId: "late-project-write" },
+				f.ctx as never,
+			);
+			wholeProject = true;
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
+	it("settles queued persistence before installing a replacement context root", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let entered!: () => void;
+		let release!: () => void;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			complete: async (...args) => {
+				const next = await store.complete(...args);
+				entered();
+				await gate;
+				return next;
+			},
+		};
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: ledger,
+		});
+		await f.queue(Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`));
+		const finishing = f.orchestrator.onTurnEnd(f.ctx as never);
+		await entering;
+		f.ctx.cwd = "/other";
+		const moving = f.orchestrator.initialize(f.ctx as never);
+		const settled = Promise.allSettled([moving, finishing]);
+		await vi.advanceTimersByTimeAsync(50);
+		const movedEarly = f.roots.includes("/other");
+		release();
+		const results = await settled;
+		expect(movedEarly).toBe(false);
+		expect(results[0].status).toBe("fulfilled");
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+		f.ctx.cwd = "/repo";
+		await f.orchestrator.initialize(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow).not.toBeNull();
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("does not mistake permission failures for confirmed overflow deletion", async () => {
 		vi.useFakeTimers();
 		let mode = "present";

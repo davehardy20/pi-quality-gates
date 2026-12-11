@@ -459,6 +459,9 @@ export function createLinterOrchestrator(
 					kind: value.kind,
 					toolError: value.toolError,
 					projects: value.projects,
+					requiresFileCheck: value.requiresFileCheck,
+
+					configurationOnly: value.configurationOnly,
 				})),
 			},
 		});
@@ -521,6 +524,8 @@ export function createLinterOrchestrator(
 			settled: Promise.allSettled([
 				previous?.settled,
 				(deps.stopLspClients ?? stopAllLspClients)(ctx),
+				// Queue finalization also owns the old root until persistence settles.
+				overflowTail,
 			]),
 		};
 		activeRun = run;
@@ -808,32 +813,6 @@ export function createLinterOrchestrator(
 		for (const file of unresolved.keys()) {
 			if (!deps.existsSync(file)) unresolved.delete(file);
 		}
-		for (const [file, prior] of unresolved) {
-			if (
-				!configurationFailed &&
-				prior.configurationOnly &&
-				prior.kind === "tool-error" &&
-				!prior.projects?.length &&
-				!changed.includes(file) &&
-				result.skippedFiles.includes(file)
-			) {
-				unresolved.delete(file);
-				continue;
-			}
-			if (
-				prior.projects?.length &&
-				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
-				prior.projects.every((project) =>
-					result.projectValidations?.some(
-						(check) =>
-							check.clean &&
-							check.root === project.root &&
-							check.key === project.key,
-					),
-				)
-			)
-				unresolved.delete(file);
-		}
 
 		for (const file of verifiedClean) {
 			if (!unresolved.get(file)?.projects?.length) unresolved.delete(file);
@@ -886,6 +865,150 @@ export function createLinterOrchestrator(
 				});
 			}
 		}
+
+		await queueOperation(async () => {
+			if (!overflowHead || !epochIds.length) return;
+			const deleted = filesToLint.filter((file) => {
+				try {
+					deps.statSync(file);
+					return false;
+				} catch (error) {
+					return (error as NodeJS.ErrnoException).code === "ENOENT";
+				}
+			});
+			try {
+				overflowHead = await overflowLedger.complete(
+					overflowHead,
+					epochIds,
+					filesToLint,
+					verifiedClean,
+					deleted,
+					runGeneration,
+				);
+			} catch {
+				overflowHead = await overflowLedger.markFailed(runRoot, runGeneration);
+			}
+		});
+		if (state.shutDown || generation !== runGeneration) return;
+		const lateProjects =
+			editEpoch !== runEditEpoch
+				? (result.projectValidations ?? []).filter((project) => project.clean)
+				: [];
+		const localChanges = new Set(
+			filesToLint.filter((file) => {
+				if (!deps.existsSync(file)) return false;
+				const before = snapshots.get(file);
+				const after = getFileStats(file, deps.statSync);
+				return (
+					!before?.stats ||
+					!after ||
+					before.pending ||
+					before.version !== (editVersions.get(file) ?? 0) ||
+					before.stats.mtimeMs !== after.mtimeMs ||
+					before.stats.size !== after.size ||
+					[...state.pendingToolFiles.values()].some((files) =>
+						files.includes(file),
+					)
+				);
+			}),
+		);
+		const lateFiles = filesToLint.filter(
+			(file) =>
+				localChanges.has(file) ||
+				lateProjects.some((project) =>
+					isWithinDirectory(physicalPath(file), project.root),
+				),
+		);
+
+		if (lateFiles.length) {
+			for (const file of lateFiles) {
+				const projects = new Map(
+					[
+						...(unresolved.get(file)?.projects ?? []),
+						...lateProjects
+							.filter((project) =>
+								isWithinDirectory(physicalPath(file), project.root),
+							)
+							.map(({ root, key }) => ({ root, key })),
+					].map((project) => [
+						JSON.stringify([project.root, project.key]),
+						project,
+					]),
+				);
+				unresolved.set(file, {
+					kind: "tool-error",
+					report:
+						"File or project changed while validation was being finalized; a fresh check is required.",
+					toolError: true,
+					requiresFileCheck:
+						localChanges.has(file) || !verifiedClean.includes(file),
+					projects: [...projects.values()],
+				});
+			}
+			await queueOperation(async () => {
+				if (
+					overflowHead ||
+					state.modifiedFiles.size + lateFiles.length > MAX_MODIFIED_FILES
+				) {
+					overflowHead = await overflowLedger.ingest(
+						overflowHead,
+						runRoot,
+						runGeneration,
+						lateFiles,
+					);
+				} else for (const file of lateFiles) state.modifiedFiles.add(file);
+			});
+			result = {
+				...result,
+				kind: result.kind === "findings" ? "findings" : "tool-error",
+				hasToolErrors: true,
+				cleanFiles: result.cleanFiles?.filter(
+					(file) => !lateFiles.includes(file),
+				),
+				toolErrorFiles: [
+					...new Set([...(result.toolErrorFiles ?? []), ...lateFiles]),
+				],
+				projectValidations: result.projectValidations?.map((project) =>
+					lateProjects.includes(project)
+						? { ...project, clean: false }
+						: project,
+				),
+				report: [
+					result.report,
+					"Files or projects changed during validation finalization; a fresh check is required.",
+				]
+					.filter(Boolean)
+					.join("\n"),
+			};
+		}
+		if (state.shutDown || generation !== runGeneration) return;
+		for (const [file, prior] of unresolved) {
+			if (
+				!configurationFailed &&
+				prior.configurationOnly &&
+				prior.kind === "tool-error" &&
+				!prior.projects?.length &&
+				!changed.includes(file) &&
+				!lateFiles.includes(file) &&
+				result.skippedFiles.includes(file)
+			) {
+				unresolved.delete(file);
+				continue;
+			}
+			if (
+				prior.projects?.length &&
+				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
+				prior.projects.every((project) =>
+					result.projectValidations?.some(
+						(check) =>
+							check.clean &&
+							check.root === project.root &&
+							check.key === project.key,
+					),
+				)
+			)
+				unresolved.delete(file);
+		}
 		if (unresolved.size > 0) {
 			const entries = [...unresolved.entries()];
 			const affectedFiles = entries
@@ -913,73 +1036,6 @@ export function createLinterOrchestrator(
 					.map(([file]) => file),
 			};
 		}
-
-		await queueOperation(async () => {
-			if (!overflowHead || !epochIds.length) return;
-			const deleted = filesToLint.filter((file) => {
-				try {
-					deps.statSync(file);
-					return false;
-				} catch (error) {
-					return (error as NodeJS.ErrnoException).code === "ENOENT";
-				}
-			});
-			try {
-				overflowHead = await overflowLedger.complete(
-					overflowHead,
-					epochIds,
-					filesToLint,
-					verifiedClean,
-					deleted,
-					runGeneration,
-				);
-			} catch {
-				overflowHead = await overflowLedger.markFailed(runRoot, runGeneration);
-			}
-		});
-		if (state.shutDown || generation !== runGeneration) return;
-		const lateFiles = filesToLint.filter(
-			(file) =>
-				snapshots.get(file)?.version !== (editVersions.get(file) ?? 0) ||
-				[...state.pendingToolFiles.values()].some((files) =>
-					files.includes(file),
-				),
-		);
-		if (lateFiles.length) {
-			for (const file of lateFiles) {
-				unresolved.set(file, {
-					kind: "tool-error",
-					report:
-						"File changed while validation was being finalized; a fresh check is required.",
-					toolError: true,
-				});
-			}
-			await queueOperation(async () => {
-				if (
-					overflowHead ||
-					state.modifiedFiles.size + lateFiles.length > MAX_MODIFIED_FILES
-				) {
-					overflowHead = await overflowLedger.ingest(
-						overflowHead,
-						runRoot,
-						runGeneration,
-						lateFiles,
-					);
-				} else for (const file of lateFiles) state.modifiedFiles.add(file);
-			});
-			result = {
-				...result,
-				kind: result.kind === "findings" ? "findings" : "tool-error",
-				hasToolErrors: true,
-				report: [
-					result.report,
-					"Files changed during validation finalization; a fresh check is required.",
-				]
-					.filter(Boolean)
-					.join("\n"),
-			};
-		}
-		if (state.shutDown || generation !== runGeneration) return;
 		if ((overflowHead || pendingOverflowIngests > 0) && result.kind === "clean")
 			result = {
 				...result,
