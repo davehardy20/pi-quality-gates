@@ -535,6 +535,51 @@ describe("post-turn linter state transitions", () => {
 		},
 	);
 
+	it("rechecks file stats after asynchronous queue finalization", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let hold = false;
+		let entered!: () => void;
+		let release!: () => void;
+		let mtimeMs = 1;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			complete: async (...args) => {
+				const next = await store.complete(...args);
+				if (hold) {
+					entered();
+					await gate;
+				}
+				return next;
+			},
+		};
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: ledger,
+			stat: () => ({ mtimeMs, size: 1 }),
+		});
+		await f.queue(Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`));
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		hold = true;
+		const finishing = f.orchestrator.onTurnEnd(f.ctx as never);
+		await entering;
+		mtimeMs = 2;
+		release();
+		await finishing;
+		hold = false;
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("settles queued persistence before installing a replacement context root", async () => {
 		vi.useFakeTimers();
 		const store = queueLedger();
