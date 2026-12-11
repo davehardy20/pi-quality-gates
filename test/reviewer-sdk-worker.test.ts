@@ -21,6 +21,7 @@ import {
 	createValidationManifest,
 	type ValidationManifest,
 } from "../src/pr-gate/required-validation.js";
+import { TERMINAL_ASSESSMENT } from "../src/pr-gate/review-observations.js";
 import {
 	createReviewerExecution,
 	renderTaskTemplate,
@@ -603,6 +604,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		const result = await f.run();
 		if (result.sidecarPath) roots.push(result.sidecarPath);
 		expect(result.report?.status).toBe("PASS");
+		expect(result[TERMINAL_ASSESSMENT]?.text).toBe(report);
 		expect(result[VALIDATION_EVIDENCE]).toMatchObject({
 			runId: f.request.requiredValidation?.runId,
 			validation: { status: "PASS", requiredCount: 1, completedCount: 1 },
@@ -623,6 +625,8 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			if (result.sidecarPath) roots.push(result.sidecarPath);
 			roots.push(importEnvironment(f.log).agentDir);
 			expect(result.report).toBeNull();
+			if (selectedConfig === undefined)
+				expect(result[TERMINAL_ASSESSMENT]?.report.status).toBe("PASS");
 		});
 	for (const proofTamper of [
 		"drop",
@@ -908,6 +912,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		if (result.sidecarPath) roots.push(result.sidecarPath);
 		expect(result.terminationConfirmed).toBe(true);
 		expect(result.report).toBeNull();
+		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 		expect(result.startupIdentity).toBeUndefined();
 	});
 	it.each(["1.3.0", "1.7.0", "1.9.0"])(
@@ -935,6 +940,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			const f = supervisedFixture(false, { sdkVersion });
 			const result = await f.run();
 			expect(result.report).toBeNull();
+			expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 			expect(f.resolveAuth).not.toHaveBeenCalled();
 			expect(f.spawnProcess).not.toHaveBeenCalled();
 		});
@@ -960,7 +966,9 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			if (result.sidecarPath) roots.push(result.sidecarPath);
 			expect(result.startupIdentity?.mode).toBe("review");
 			expect(result.report).toBeNull();
+			expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 			expect(result.exitCode).toBe(1);
+			expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 			expect(result.terminationConfirmed).toBe(true);
 		});
 	}

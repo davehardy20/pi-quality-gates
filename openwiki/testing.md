@@ -34,7 +34,7 @@ These are bounded persistence checkpoints, not proof against transient writes or
 
 `scripts/reviewer-sdk-compat-check.mjs` runs the production SDK worker against a
 trusted installed SDK, with inert safe-tool/context-policy fixtures and an
-OpenAI-compatible simulated provider transport. `npm run test:sdk-compat` runs
+OpenAI-compatible simulated provider transport. `npm run test:sdk-compat` builds the current parent code and runs
 both optional SDK contracts; select the installation with
 `PI_REVIEWER_SDK_ROOT=/absolute/path/to/pi-coding-agent`. Authorization to test an
 SDK upgrade covers these isolated checks; they are not part of ordinary Vitest
@@ -49,7 +49,10 @@ hallucinated `bash` call. It then returns a fixed report through the real SDK's
 stream/event lifecycle and checks successful worker completion and the exact
 reported SDK version. A poison project extension and discarded safe-tools
 lifecycle hook detect ambient loading. No real safe command, provider request or
-PASS-token stamping occurs. Live provider/installed-extension smoke tests remain
+PASS-token stamping occurs. The worker contract also passes real SDK events through the production parent
+supervisor, checks exact selected-terminal provenance and private sidecar
+round-trips for failed/missing proof, and tests the inactive outcome projection.
+Live provider/installed-extension smoke tests remain
 separate; the held startup harness remains unchanged.
 
 ## Framework
@@ -278,3 +281,17 @@ compatibility script checks receipt ordering, a missing required call, failed
 Node phases and no-tool retry against the actual selected SDK. See
 [required validation proof](required-validation-proof.md) for the trust boundary
 and bounds. Inert adapter tests do not prove an external runtime implements v1.
+
+### Closed terminal supervision
+
+The SDK supervisor accepts one successful selected terminal assistant answer,
+with confirmed close, identity and lifecycle. It caps terminal text at 262,144
+UTF-8 bytes before and after redaction, parses those same bytes once, and rejects
+multiple terminal answers or byte overflow. Private assessment facts are bound
+to their exact immutable producer object; structural copies cannot establish
+redaction provenance at the assessment writer. These facts grant no token.
+
+The private outcome helpers and assessment-only writer remain disconnected from
+production dispatch in this prerequisite. Proof-blocked report retention,
+structured terminal outcomes and cache observations activate separately. Their
+contracts are covered by data-only fixtures, not claims of live model quality.

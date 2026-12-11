@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import {
 	ASSESSMENT_BYTES,
+	isCapturedTerminalAssessment,
 	type TerminalAssessment,
 } from "./review-observations.js";
 
@@ -120,7 +121,11 @@ export async function writeReviewerAssessment(
 		if (!text || Buffer.byteLength(text, "utf8") > ASSESSMENT_BYTES)
 			throw new ReviewerFailureOutputError();
 		const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
-		if (assessment.sha256 !== sha256) throw new ReviewerFailureOutputError();
+		if (
+			assessment.sha256 !== sha256 ||
+			!isCapturedTerminalAssessment(assessment)
+		)
+			throw new ReviewerFailureOutputError();
 		const base = privateFailureBase(failureDirectory);
 		directory = await mkdtemp(join(base, "pi-reviewer-assessment-"));
 		const metadata = JSON.stringify({

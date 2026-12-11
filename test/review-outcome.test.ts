@@ -24,7 +24,7 @@ function present<T>(value: T | null | undefined): T {
 	return value;
 }
 
-// Inert owned fixture only; no production gate state consumes these helpers yet.
+// Explicit data-only fixture; no production gate state is constructed here.
 function fixtureState() {
 	return {
 		tokens: createPassTokenStore(),
@@ -84,6 +84,20 @@ const facts = (overrides: Partial<OutcomeFacts> = {}): OutcomeFacts => ({
 });
 
 describe("parent-owned review outcome v1", () => {
+	it.each(["runId", "headSha"] as const)(
+		"does not report native PASS for a malformed owner %s even if raw proof repeats it",
+		(key) => {
+			const value = result();
+			const proof = present(value[VALIDATION_EVIDENCE]);
+			proof[key] = "malformed";
+			const outcome = buildReviewOutcome(
+				facts({ [key]: "malformed", result: value, publishEligible: false }),
+			);
+			expect(outcome.validationStatus).toBe("NOT_RUN");
+			expect(outcome[key]).toBeNull();
+		},
+	);
+
 	it("separates assessment, native validation, captured material and existing eligibility", () => {
 		const outcome = buildReviewOutcome(facts());
 		expect(outcome).toMatchObject({
@@ -109,7 +123,7 @@ describe("parent-owned review outcome v1", () => {
 			const assessment = report(
 				`#### [${severity}] Reachable defect\n- **File:** a.ts:1\n- **Category:** security\n- **Issue:** Broken guard\n- **Verification:** unverified\n- **Introduction:** pre-existing\n- **Evidence confidence:** LOW`,
 			);
-			// Fabricated metadata: production Markdown parsing activates separately.
+			// Fabricated metadata exercises this helper independently of Markdown parsing.
 			Object.assign(assessment.findings[0], {
 				evidenceConfidence: "LOW",
 				verification: "unverified",

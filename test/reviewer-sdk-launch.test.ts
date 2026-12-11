@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
+import { TERMINAL_ASSESSMENT } from "../src/pr-gate/review-observations.js";
 import { spawnReviewer } from "../src/pr-gate/reviewer.js";
 import { PENDING_REVIEW_CLEANUP } from "../src/pr-gate/validation-runtime.js";
 import { createReviewDeadline } from "../src/shared/review-deadline.js";
@@ -89,6 +90,26 @@ describe("host SDK launch through the existing native supervisor", () => {
 		);
 	}
 
+	it("captures only the sole selected terminal answer, never earlier tool-use prose", async () => {
+		const result = await complete([
+			assistant("toolUse", "EARLIER_REPORT_OR_TOOL_TEXT"),
+			event,
+		]);
+		expect(result[TERMINAL_ASSESSMENT]?.text).toBe(report);
+		expect(result[TERMINAL_ASSESSMENT]?.report.status).toBe("PASS");
+		expect(result[TERMINAL_ASSESSMENT]?.text).not.toContain(
+			"EARLIER_REPORT_OR_TOOL_TEXT",
+		);
+	});
+	it("treats terminal UTF8-byte overflow as runtime overflow even within the old character cap", async () => {
+		const result = await complete([
+			assistant("stop", `${report}\n${"🚀".repeat(70_000)}`),
+		]);
+		expect(result.outputOverflowed).toBe(true);
+		expect(result.report).toBeNull();
+		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
+	});
+
 	for (const reason of [
 		"error",
 		"aborted",
@@ -120,11 +141,13 @@ describe("host SDK launch through the existing native supervisor", () => {
 	it("does not parse an earlier PASS when the final completed answer has no report", async () => {
 		const result = await complete([event, assistant("stop", "no report")]);
 		expect(result.report).toBeNull();
+		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 	});
 
 	it("requires a completed assistant answer, not just an empty clean child", async () => {
 		const result = await complete([]);
 		expect(result.report).toBeNull();
+		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 	});
 
 	for (const withSdkLaunch of [false, true]) {
@@ -168,9 +191,10 @@ describe("host SDK launch through the existing native supervisor", () => {
 		});
 	}
 
-	it("parses only the last successful answer rather than concatenating completed reports", async () => {
+	it("refuses multiple completed terminal answers rather than selecting one as assessment", async () => {
 		const result = await complete([event, event]);
-		expect(result.report?.status).toBe("PASS");
+		expect(result.report).toBeNull();
+		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 	});
 
 	it("allows successful tool continuation before the terminal answer", async () => {
