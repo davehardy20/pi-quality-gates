@@ -16,6 +16,12 @@ Repair the validator/configuration, then run:
 
 This selects a bounded chunk including previously blocked paths. Further ready chunks drain normally. A retry is a new validation, not acknowledgement of old failures.
 
+## Paths without a configured validator
+
+An overflow obligation for an unsupported extension stays blocked when the pipeline reports it as skipped. This deliberately differs from an ordinary run's clean-with-skips summary: skipped paths have no validation proof and cannot discharge durable coverage. Configure a trusted CLI/API validator for that extension in the selected linter configuration, or enable an installed LSP server that provides current versioned publications, then use `/post-turn-linter-run --retry-overflow --no-fix`. Repeat the retry for blocked chunks; ready chunks drain normally. A confirmed file deletion also discharges its obligation.
+
+For example, add your project's validator under `linters[".custom"]` with a valid CLI definition (`type`, `name`, `command` and `args`) before retrying `.custom` files. Changing configuration takes effect on the next run. Do not remove an adapter to clear a previous failure: it stays unverified until fresh validation or confirmed deletion. Manifest recovery repairs queue evidence and still requires validation; it cannot make an unsupported file clean. If no suitable validator exists and the file remains present, coverage stays incomplete.
+
 ## Recover incomplete private evidence
 
 Repair private storage first. Supply a regular, stable JSONL manifest containing the **complete original ordered path records**, including duplicates, for every outstanding epoch. Each path is an absolute normalized path encoded as a JSON string. Separate epochs with `{"epoch":true}` on its own line; a one-epoch manifest needs no separator. Preserve event order and any queued-prefix records captured by the first overflowing event. Use the original session/tool records or intact private epoch snapshots; a fresh repository walk alone cannot reproduce this identity.

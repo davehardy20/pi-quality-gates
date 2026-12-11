@@ -702,6 +702,81 @@ describe("post-turn linter state transitions", () => {
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
+	it("recovers skipped overflow paths only after configuring and executing their validator", async () => {
+		vi.useFakeTimers();
+		const root = realpathSync(
+			mkdtempSync(join(tmpdir(), "qg-uncovered-overflow-")),
+		);
+		queueRoots.push(root);
+		mkdirSync(join(root, ".pi"));
+		const selectedConfig = join(root, ".pi", "linter.config.json");
+		const selected = {
+			cooldownMs: 0,
+			reportMode: "report-only",
+			lsp: { enabled: false },
+			linters: {},
+		};
+		writeFileSync(selectedConfig, JSON.stringify(selected));
+		const files = Array.from({ length: 1001 }, (_, i) =>
+			join(root, `${i}.uncovered`),
+		);
+		for (const file of files) writeFileSync(file, "owned fixture\n");
+		const f = await fixture(
+			async (paths) => createLinterPipeline({ cwd: root }).runChecks(paths),
+			0,
+			{ cwd: root, overflowLedger: queueLedger() },
+		);
+		const notifications: string[] = [];
+		Object.assign(f.ctx, {
+			hasUI: true,
+			ui: {
+				notify: (message: string) => notifications.push(message),
+				setStatus: () => {},
+			},
+		});
+		await f.queue(files);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1001);
+		expect(f.messages.at(-1)?.details).toMatchObject({
+			status: "tool-error",
+			files: [],
+			skippedFiles: expect.any(Array),
+		});
+		expect(
+			notifications.some((message) =>
+				message.includes("Configure a trusted validator"),
+			),
+		).toBe(true);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow?.ready).toBe(0);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		writeFileSync(
+			selectedConfig,
+			JSON.stringify({
+				...selected,
+				linters: {
+					".uncovered": {
+						type: "cli",
+						name: "owned fixture",
+						command: process.execPath,
+						args: ["-e", "process.exit(0)", "--"],
+					},
+				},
+			}),
+		);
+		// Real subprocess settlement uses native timers.
+		vi.useRealTimers();
+		try {
+			await f.manual("--retry-overflow --no-fix");
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.manual("--retry-overflow --no-fix");
+			expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+		} finally {
+			await f.orchestrator.shutdown(f.ctx as never);
+		}
+	});
+
 	it("carries every ready file into the first late-edit overflow epoch", async () => {
 		vi.useFakeTimers();
 		const waiting = Array.from(

@@ -1046,7 +1046,14 @@ export function createLinterOrchestrator(
 				...result,
 				kind: "tool-error",
 				hasToolErrors: true,
-				report: `Validation coverage incomplete: ${overflowHead?.remaining ?? "unknown"} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`,
+				report: [
+					`Validation coverage incomplete: ${overflowHead?.remaining ?? "unknown"} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`,
+					result.skippedFiles?.length
+						? "Skipped overflow paths remain unverified. Configure a trusted validator for their extensions (or a supported LSP server), then use --retry-overflow --no-fix. A manifest replay alone does not validate skipped paths."
+						: "",
+				]
+					.filter(Boolean)
+					.join("\n"),
 			};
 
 		state.reportMode = result.reportMode;
