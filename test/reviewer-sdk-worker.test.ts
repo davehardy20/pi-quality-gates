@@ -29,7 +29,10 @@ import {
 	createReviewerExecution,
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
-import { EVALUATION_CLEANUP } from "../src/pr-gate/reviewer-evaluation.js";
+import {
+	EVALUATION_CLEANUP,
+	evaluationObservationValid,
+} from "../src/pr-gate/reviewer-evaluation.js";
 import {
 	createSdkReviewerLauncher,
 	type SdkReviewerLauncherDependencies,
@@ -113,6 +116,8 @@ function fixture(
 		missingRunner?: boolean | "run_ruff";
 		missingMetadata?: "run_ruff";
 		socketProbe?: boolean;
+		evaluationFetch?: boolean;
+		evaluationObservationFirst?: boolean;
 		identityModelId?: string;
 		envelopeTamper?:
 			| "wrong-correlation"
@@ -190,6 +195,19 @@ function fixture(
 		auth: file(
 			join(sdkRoot, "dist/core/auth-storage.js"),
 			`${record} import { tmpdir } from "node:os"; note("auth-import");
+			${
+				options.evaluationObservationFirst
+					? `
+			const writeEvaluationOrder = process.stdout.write.bind(process.stdout);
+			let heldRetry;
+			process.stdout.write = (chunk, ...args) => {
+			 let event; try {event=JSON.parse(String(chunk));} catch {return writeEvaluationOrder(chunk,...args);}
+			 if(event.type==="reviewer_retryable_failure"){heldRetry=chunk;return true;}
+			 if(event.type==="reviewer_evaluation_observation" && heldRetry){writeEvaluationOrder(chunk);return writeEvaluationOrder(heldRetry,...args);}
+			 return writeEvaluationOrder(chunk,...args);
+			};`
+					: ""
+			}
 			${
 				options.envelopeTamper
 					? `
@@ -400,6 +418,7 @@ function fixture(
 							const auth = await options.modelRuntime.getAuth(options.model);
 							if (auth?.auth.apiKey !== options.modelRuntime.key) throw Error("request authentication missing");
 							${throwAt("prompt")}
+							${options.evaluationFetch ? `await fetch(new URL("chat/completions", options.model.baseUrl.endsWith("/") ? options.model.baseUrl : options.model.baseUrl + "/"), { method: "POST", body: JSON.stringify({ model: options.model.id, messages: [{ role: "user", content: "fixed evaluation fixture" }], stream: true, max_tokens: options.model.maxTokens }) });` : ""}
 							${options.pendingPrompt ? 'process.stdout.write(JSON.stringify({ type: "fixture_prompt_started" }) + "\\n"); await new Promise(() => {});' : ""}
 							${options.toolEvent ? 'listener({ type: "tool_execution_start", toolName: "read" });' : ""}
 							${options.selectedConfig && !["not-run", "unavailable"].includes(options.selectedConfig) ? `await options.customTools.find(tool => tool.name === "run_vitest").execute("selected-config", { cwd: ${JSON.stringify(workspace)}, config: "config.ts", paths: ["test.test.ts"], timeoutMs: 1000 });` : ""}
@@ -603,6 +622,116 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	for (const scenario of [
+		{ transientFailure: false, reorder: false },
+		{ transientFailure: true, reorder: false },
+		{ transientFailure: true, reorder: true },
+	])
+		it(`runs the private evaluator through a fabricated SDK worker, no fallback: ${JSON.stringify(scenario)}`, async () => {
+			const { transientFailure, reorder } = scenario;
+			const f = supervisedFixture(
+				false,
+				{
+					evaluationFetch: true,
+					evaluationObservationFirst: reorder,
+					...(transientFailure
+						? {
+								assistantMessages: [
+									{
+										stopReason: "error",
+										diagnostics: [
+											{
+												type: "pi_messages_response_failure",
+												details: { version: 1, status: 429 },
+											},
+										],
+									},
+								],
+							}
+						: {}),
+				},
+				{ evaluation: "bounded-v1" },
+			);
+			const transport = join(f.root, "fixed-transport.mjs");
+			writeFileSync(
+				transport,
+				`import assert from "node:assert/strict"; import {Socket} from "node:net";
+		Socket.prototype.connect = function(){throw Error("Fixture network forbidden");};
+		const transport = async function(url, init) {
+		 assert.equal(String(url), "https://fixture.invalid/chat/completions");
+		 assert.equal(init.redirect, "error"); const data=JSON.parse(init.body);
+		 assert.equal(data.model,"fixed-model"); assert.equal(data.max_tokens,4096);
+		 const response = new Response("inert response", {status:${transientFailure ? 429 : 200}}); Object.defineProperty(response,"url",{value:String(url)}); return response;
+		}; globalThis.fetch=transport;process.on("exit",()=>assert.equal(globalThis.fetch,transport));`,
+			);
+			const events: string[] = [];
+			f.spawnProcess.mockImplementation((command, args = [], options) => {
+				const child = spawn(command, ["--import", transport, ...args], options);
+				let buffer = "";
+				child.stdout?.on("data", (chunk) => {
+					buffer += chunk.toString();
+					for (;;) {
+						const end = buffer.indexOf("\n");
+						if (end < 0) break;
+						const line = buffer.slice(0, end);
+						buffer = buffer.slice(end + 1);
+						try {
+							const event: unknown = JSON.parse(line);
+							if (
+								event &&
+								typeof event === "object" &&
+								"type" in event &&
+								typeof event.type === "string"
+							)
+								events.push(event.type);
+						} catch {}
+					}
+				});
+				return child;
+			});
+			Object.assign(f.config, { fallbackModels: ["fixture/fallback-model"] });
+			const execution = createReviewerExecution({
+				getPromptsDir: () =>
+					fileURLToPath(new URL("../src/pr-gate/prompts", import.meta.url)),
+				bindHostSpawner: f.launcher,
+				failureDirectory: f.root,
+			});
+			const result = await execution.runAttempt(
+				{
+					...f.attempt,
+					diff: "owned fixture diff",
+					testPlan: "owned fixture plan",
+				},
+				f.ctx,
+			);
+			expect(
+				events.filter((type) => type === "reviewer_retryable_failure"),
+			).toHaveLength(transientFailure ? 1 : 0);
+			if (reorder)
+				expect(events.indexOf("reviewer_evaluation_observation")).toBeLessThan(
+					events.indexOf("reviewer_retryable_failure"),
+				);
+			expect(f.ctx.modelRegistry.find).toHaveBeenCalledOnce();
+			expect(f.resolveAuth).toHaveBeenCalledOnce();
+			expect(f.spawnProcess).toHaveBeenCalledOnce();
+			expect(result.terminationConfirmed).toBe(true);
+			expect(result.startupIdentity?.evaluationDigest).toBe(
+				result.evaluationObservation?.configurationDigest,
+			);
+			expect(result.evaluationObservation).toMatchObject({
+				requestCount: 1,
+				sentRequests: 1,
+				refusal: null,
+				restored: true,
+			});
+			expect(evaluationObservationValid(result.evaluationObservation)).toBe(
+				true,
+			);
+			expect(result.retryableProviderFailure).toBeUndefined();
+			expect(result.report?.status).toBe(transientFailure ? undefined : "PASS");
+			await result[EVALUATION_CLEANUP]?.discard();
+		});
+
 	it("private evaluator cleans its exact root when child creation never starts", async () => {
 		const f = supervisedFixture(false, {}, { evaluation: "bounded-v1" });
 		let owned = "";

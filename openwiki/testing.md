@@ -350,3 +350,13 @@ fresh, deterministic synthetic repositories through the actual built safe-tools
 runners. It makes no model requests and does not assess review quality. See
 [Reviewer evaluation](review-evaluation.md) for toolchain copying, label isolation,
 cleanup and the separately gated live evaluation plan.
+
+The private evaluator can additionally receive a pathless immutable-checkout
+cleanup capability through owner-only code injection. Constructor cleanup waits
+for construction to settle; the wrapper exposes a second view that also waits
+for all execution and integrity checks, and for the saved original child-close
+promise on unconfirmed termination. Cleanup failure holds ownership and cannot
+create a captured-material fact. `review-evaluation-capture-cleanup.test.ts`
+exercises real Git worktrees, early failures, eager discard, cancellation,
+unconfirmed close and locked-worktree cleanup failure. Normal reviewer capture
+and PASS-token authority are unchanged.
