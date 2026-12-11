@@ -226,6 +226,21 @@ function physicalPath(file: string): string {
 	}
 }
 
+function combineProjects(
+	...groups: Array<Array<{ root: string; key: string }> | undefined>
+): Array<{ root: string; key: string }> {
+	return [
+		...new Map(
+			groups
+				.flatMap((group) => group ?? [])
+				.map((project) => [
+					JSON.stringify([project.root, project.key]),
+					project,
+				]),
+		).values(),
+	];
+}
+
 function parseFixReportId(args: string | undefined): number | null {
 	const match = (args || "").match(/(?:^|\s)--report-id=(\d+)(?:\s|$)/);
 	if (!match) return null;
@@ -384,6 +399,7 @@ export function createLinterOrchestrator(
 			kind: "findings" | "tool-error";
 			report: string;
 			toolError?: boolean;
+			requiresFileCheck?: boolean;
 			projects?: Array<{ root: string; key: string }>;
 		}
 	>();
@@ -666,6 +682,7 @@ export function createLinterOrchestrator(
 		for (const [file, prior] of unresolved) {
 			if (
 				prior.projects?.length &&
+				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
 				prior.projects.every((project) =>
 					result.projectValidations?.some(
 						(check) =>
@@ -704,13 +721,20 @@ export function createLinterOrchestrator(
 					report: result.affectedFiles.length
 						? retainFileReport(result.report, file, cwd())
 						: result.report,
-					projects: result.projectValidations
-						?.filter(
-							(project) =>
-								!project.clean &&
-								isWithinDirectory(physicalPath(file), project.root),
-						)
-						.map(({ root, key }) => ({ root, key })),
+					requiresFileCheck:
+						checked.includes(file) ||
+						(unresolved.has(file) &&
+							unresolved.get(file)?.requiresFileCheck !== false),
+					projects: combineProjects(
+						unresolved.get(file)?.projects,
+						result.projectValidations
+							?.filter(
+								(project) =>
+									!project.clean &&
+									isWithinDirectory(physicalPath(file), project.root),
+							)
+							.map(({ root, key }) => ({ root, key })),
+					),
 					toolError:
 						result.kind === "tool-error" ||
 						result.toolErrorFiles?.includes(file),
@@ -769,6 +793,7 @@ export function createLinterOrchestrator(
 						kind: value.kind,
 						toolError: value.toolError,
 						projects: value.projects,
+						requiresFileCheck: value.requiresFileCheck,
 					})),
 				},
 			});
@@ -866,6 +891,7 @@ export function createLinterOrchestrator(
 					kind: value.kind,
 					toolError: value.toolError,
 					projects: value.projects,
+					requiresFileCheck: value.requiresFileCheck,
 				})),
 				summary: summary.details,
 			},
@@ -928,6 +954,7 @@ export function createLinterOrchestrator(
 							file: string;
 							kind: "findings" | "tool-error";
 							toolError?: boolean;
+							requiresFileCheck?: boolean;
 							projects?: Array<{ root: string; key: string }>;
 						}>;
 				  }
@@ -945,6 +972,8 @@ export function createLinterOrchestrator(
 			for (const item of saved)
 				unresolved.set(item.file, {
 					kind: item.kind,
+					requiresFileCheck:
+						!("requiresFileCheck" in item) || item.requiresFileCheck !== false,
 					projects:
 						"projects" in item && Array.isArray(item.projects)
 							? item.projects.filter(

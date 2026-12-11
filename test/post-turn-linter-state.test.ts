@@ -232,6 +232,39 @@ describe("post-turn linter state transitions", () => {
 		expect(isLinterClean(f.ctx as never)).toBe(true);
 	});
 
+	it("retains file-local Go failure when only the project validator later succeeds", async () => {
+		const local = "/repo/a.go",
+			projectFile = "/repo/b.go",
+			other = "/repo/c.go";
+		const project = { root: "/repo", key: "go-vet", clean: false };
+		let first = true;
+		const f = await fixture(async (files) =>
+			first
+				? {
+						...findings(files),
+						affectedFiles: [local, projectFile],
+						report: `${local}:1:1 GOFMT formatting\n${projectFile}:1:1 VET project issue`,
+						projectValidations: [project],
+					}
+				: {
+						...clean(files),
+						projectValidations: [{ ...project, clean: true }],
+					},
+		);
+		await f.turn([local]);
+		first = false;
+		await f.turn([other]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(f.reports.at(-1)).toContain("GOFMT formatting");
+		expect(f.reports.at(-1)).not.toContain("VET project issue");
+		await f.orchestrator.onSessionTree(f.ctx as never);
+		await f.turn([other]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.turn([local]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("removes a fixed file's diagnostics and excerpts from retained summaries and sidecars", async () => {
 		let first = true;
 		const f = await fixture(async (files) => {

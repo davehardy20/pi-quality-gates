@@ -168,6 +168,8 @@ The orchestrator additionally keeps an **unresolved map** across turns: files th
 
 `ctx.cwd` binds paths/config/runs; process cwd is a legacy fallback. Pre-run stats plus mutation generations requeue pending/concurrent Pi edits, even with equal stats. External timestamp-preserving writes are not content-monitored. Unrelated diagnostics cannot clean inputs. Project findings retain `projects: [{root,key}]` in `unresolvedFiles`; only that physical project/validator succeeding clears them. Those files are not individually counted as checked.
 
+Submitted-file failures retain `requiresFileCheck` alongside project identities. A later project-only success cannot clear their file-local failures; fresh affirmative file coverage is also required. Persisted entries without the flag conservatively require a fresh file check.
+
 ## Core shim (`src/linter/core.ts`)
 
 A transitional re-export module for backward compatibility during refactoring. Re-exports symbols from `config-loader.ts`, `outcome-merger.ts`, `pipeline.ts`, `report-builder.ts`, and `markdownlint.ts`. Contains `@deprecated` functions (`runQueuedLintChecks`, `groupFilesByLinter`) — new code should import from the smaller modules directly.
