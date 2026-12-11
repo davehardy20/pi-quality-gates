@@ -132,6 +132,10 @@ const contains = (root: string, file: string) => {
 	return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 };
 
+export interface ImmutableReviewCleanup {
+	discard(): Promise<void>;
+}
+
 /** Captured source plus a private copy of installed dependencies. No installs,
  * original ignored build artifacts, settings, or credentials are copied. This
  * isolates live-checkout edits; it is not an OS sandbox against the same user. */
@@ -143,16 +147,18 @@ export async function createImmutableReviewCheckout(
 	dependencies: {
 		lstat?: (path: string) => Promise<Stats>;
 		readDependencyChunk?: DependencyChunkReader;
+		/** Owner-only evaluator/test seams, never repository or tool input. */
+		onOwnedCleanup?: (cleanup: ImmutableReviewCleanup) => void;
+		createHooks?: (path: string) => Promise<unknown>;
 	} = {},
 ) {
 	const sourceRoot = await realpath(source);
-	const ownedRoot = await realpath(
-		await mkdtemp(join(tmpdir(), "pi-review-checkout-")),
+	const ownedRoot = await mkdtemp(
+		join(await realpath(tmpdir()), "pi-review-checkout-"),
 	);
 	const cwd = join(ownedRoot, "checkout");
 	let attempted = false;
 	const hooks = join(ownedRoot, "empty-hooks");
-	await mkdir(hooks, { mode: 0o700 });
 	let filterOverrides: string[] = [];
 	const guard = () => {
 		if (signal?.aborted || deadline.remainingMs() <= 0)
@@ -181,7 +187,7 @@ export async function createImmutableReviewCheckout(
 			},
 		);
 	};
-	const dispose = async () => {
+	const disposeImpl = async () => {
 		if (attempted) {
 			const worktrees = (
 				await git(sourceRoot, ["worktree", "list", "--porcelain", "-z"], true)
@@ -192,7 +198,27 @@ export async function createImmutableReviewCheckout(
 		}
 		await rm(ownedRoot, { recursive: true, force: true });
 	};
+	let constructionSettled = () => {};
+	const construction = new Promise<void>((resolve) => {
+		constructionSettled = resolve;
+	});
+	let cleanupPromise: Promise<void> | undefined;
+	const cleanup: ImmutableReviewCleanup | undefined =
+		dependencies.onOwnedCleanup
+			? Object.freeze({
+					discard() {
+						cleanupPromise ??= construction.then(disposeImpl).catch(() => {
+							throw new Error("Immutable evaluation cleanup unconfirmed.");
+						});
+						return cleanupPromise;
+					},
+				})
+			: undefined;
 	try {
+		if (cleanup) dependencies.onOwnedCleanup?.(cleanup);
+		await (
+			dependencies.createHooks ?? ((path) => mkdir(path, { mode: 0o700 }))
+		)(hooks);
 		guard();
 		if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha))
 			throw new Error("A captured commit SHA is required for review.");
@@ -344,18 +370,23 @@ export async function createImmutableReviewCheckout(
 					"--",
 				]);
 			},
-			dispose,
+			dispose: cleanup?.discard ?? disposeImpl,
 		};
 	} catch (error) {
+		constructionSettled();
 		try {
-			await dispose();
+			await (cleanup ? cleanup.discard() : disposeImpl());
 		} catch {
+			if (cleanup) throw new Error("Immutable evaluation cleanup unconfirmed.");
 			throw new Error(
 				`Review checkout cleanup failed; retained at ${ownedRoot}.`,
 				{ cause: error },
 			);
 		}
+		if (cleanup) throw new Error("Immutable evaluation checkout refused.");
 		throw error;
+	} finally {
+		constructionSettled();
 	}
 }
 
@@ -374,7 +405,10 @@ function unavailable(message: string): ReviewerResult {
  * context/auth authority stays intact; only execution paths point to the copy. */
 export function createImmutableReviewerExecution(
 	inner: ReviewerExecution,
-	options: { requiredOnly?: boolean } = {},
+	options: {
+		requiredOnly?: boolean;
+		onOwnedCleanup?: (cleanup: ImmutableReviewCleanup) => void;
+	} = {},
 ): ReviewerExecution {
 	return {
 		inspectRepositoryDirectly: inner.inspectRepositoryDirectly,
@@ -393,12 +427,40 @@ export function createImmutableReviewerExecution(
 			let result: ReviewerResult;
 			const materialTruncated = input.diffCoverage?.truncated === true;
 			let integrityConfirmed = false;
+			let rawCleanup: ImmutableReviewCleanup | undefined;
+			let originalInnerPending: Promise<void> | undefined;
+			let wrapperFinished = () => {};
+			const finished = new Promise<void>((resolve) => {
+				wrapperFinished = resolve;
+			});
+			let viewPromise: Promise<void> | undefined;
+			const cleanupView: ImmutableReviewCleanup = Object.freeze({
+				discard() {
+					viewPromise ??= finished
+						.then(async () => {
+							await originalInnerPending;
+							await rawCleanup?.discard();
+						})
+						.catch(() => {
+							throw new Error("Immutable evaluation cleanup unconfirmed.");
+						});
+					return viewPromise;
+				},
+			});
 			try {
 				checkout = await createImmutableReviewCheckout(
 					input.cwd,
 					input.headSha ?? "",
 					deadline,
 					input.signal,
+					options.onOwnedCleanup
+						? {
+								onOwnedCleanup: (cleanup) => {
+									rawCleanup = cleanup;
+									options.onOwnedCleanup?.(cleanupView);
+								},
+							}
+						: {},
 				);
 				const source = await realpath(input.cwd);
 				const checkoutCwd = checkout.cwd;
@@ -450,10 +512,23 @@ export function createImmutableReviewerExecution(
 					},
 					ctx,
 				);
+				originalInnerPending = result[PENDING_REVIEW_CLEANUP];
 				if (
 					result.terminationConfirmed === false ||
 					(result.pid && result.terminationConfirmed !== true)
 				) {
+					if (options.onOwnedCleanup) {
+						originalInnerPending ??= new Promise<void>(() => {});
+						const retainedResult = {
+							...result,
+							report: null,
+							rawOutput:
+								"Reviewer termination is unconfirmed; cleanup pending. No PASS.",
+						};
+						wrapperFinished();
+						retainedResult[PENDING_REVIEW_CLEANUP] = cleanupView.discard();
+						return retainedResult;
+					}
 					const retained = checkout;
 					const eventual =
 						result[PENDING_REVIEW_CLEANUP] ?? new Promise<void>(() => {});
@@ -468,10 +543,23 @@ export function createImmutableReviewerExecution(
 				integrityConfirmed = true;
 			} catch (error) {
 				result = unavailable(
-					`Immutable review refused: ${error instanceof Error ? error.message : "checkout failure"}`,
+					options.onOwnedCleanup
+						? "Immutable evaluation review refused."
+						: `Immutable review refused: ${error instanceof Error ? error.message : "checkout failure"}`,
 				);
 			}
-			if (checkout) {
+			// No checkout access follows this gate: the private view can now join
+			// the one lexical disposal, including an eager owner finally.
+			wrapperFinished();
+			if (rawCleanup) {
+				try {
+					await cleanupView.discard();
+				} catch {
+					return unavailable(
+						"Immutable evaluation cleanup unconfirmed. No PASS.",
+					);
+				}
+			} else if (checkout) {
 				try {
 					await checkout.dispose();
 				} catch {

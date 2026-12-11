@@ -593,8 +593,7 @@ export function createSdkReviewerLauncher(
 						if (record(event) && event.type === "reviewer_retryable_failure") {
 							if (
 								!identity ||
-								(evaluating &&
-									!evaluationObservationValid(evaluationObservation)) ||
+								evaluating ||
 								retryableFailure ||
 								event.version !== 1 ||
 								event.correlationId !== packet.correlationId ||

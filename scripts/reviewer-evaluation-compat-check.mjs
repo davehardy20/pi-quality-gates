@@ -49,6 +49,13 @@ const report =
 const scenarios = [
 	{ name: "clamp", original: 8192 },
 	{ name: "lower", original: 1024 },
+	{
+		name: "configured-zai-reasoning",
+		original: 131072,
+		provider: "zai",
+		id: "glm-5.3",
+		reasoning: true,
+	},
 	{ name: "identity", original: 8192 },
 	{ name: "post-auth-copy", original: 8192, authMax: 1024 },
 	...[
@@ -184,12 +191,12 @@ for (const scenario of scenarios)
 			);
 			const model = {
 				type: "chat",
-				provider: "openrouter",
-				id: "sdk-contract",
+				provider: scenario.provider ?? "openrouter",
+				id: scenario.id ?? "sdk-contract",
 				name: "SDK contract",
 				api: "openai-completions",
 				baseUrl: "https://sdk-contract.invalid/v1",
-				reasoning: false,
+				reasoning: scenario.reasoning ?? false,
 				input: ["text"],
 				contextWindow: 128000,
 				maxTokens: scenario.original,

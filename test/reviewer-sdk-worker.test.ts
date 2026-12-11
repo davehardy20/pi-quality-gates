@@ -29,7 +29,10 @@ import {
 	createReviewerExecution,
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
-import { EVALUATION_CLEANUP } from "../src/pr-gate/reviewer-evaluation.js";
+import {
+	EVALUATION_CLEANUP,
+	evaluationObservationValid,
+} from "../src/pr-gate/reviewer-evaluation.js";
 import {
 	createSdkReviewerLauncher,
 	type SdkReviewerLauncherDependencies,
@@ -113,6 +116,7 @@ function fixture(
 		missingRunner?: boolean | "run_ruff";
 		missingMetadata?: "run_ruff";
 		socketProbe?: boolean;
+		evaluationFetch?: boolean;
 		identityModelId?: string;
 		envelopeTamper?:
 			| "wrong-correlation"
@@ -400,6 +404,7 @@ function fixture(
 							const auth = await options.modelRuntime.getAuth(options.model);
 							if (auth?.auth.apiKey !== options.modelRuntime.key) throw Error("request authentication missing");
 							${throwAt("prompt")}
+							${options.evaluationFetch ? `await fetch(new URL("chat/completions", options.model.baseUrl.endsWith("/") ? options.model.baseUrl : options.model.baseUrl + "/"), { method: "POST", body: JSON.stringify({ model: options.model.id, messages: [{ role: "user", content: "fixed evaluation fixture" }], stream: true, max_tokens: options.model.maxTokens }) });` : ""}
 							${options.pendingPrompt ? 'process.stdout.write(JSON.stringify({ type: "fixture_prompt_started" }) + "\\n"); await new Promise(() => {});' : ""}
 							${options.toolEvent ? 'listener({ type: "tool_execution_start", toolName: "read" });' : ""}
 							${options.selectedConfig && !["not-run", "unavailable"].includes(options.selectedConfig) ? `await options.customTools.find(tool => tool.name === "run_vitest").execute("selected-config", { cwd: ${JSON.stringify(workspace)}, config: "config.ts", paths: ["test.test.ts"], timeoutMs: 1000 });` : ""}
@@ -603,6 +608,81 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	for (const transientFailure of [false, true])
+		it(`runs the private evaluator through a fabricated SDK worker, no fallback: ${transientFailure}`, async () => {
+			const f = supervisedFixture(
+				false,
+				{
+					evaluationFetch: true,
+					...(transientFailure
+						? {
+								assistantMessages: [
+									{
+										stopReason: "error",
+										diagnostics: [
+											{
+												type: "pi_messages_response_failure",
+												details: { version: 1, status: 429 },
+											},
+										],
+									},
+								],
+							}
+						: {}),
+				},
+				{ evaluation: "bounded-v1" },
+			);
+			const transport = join(f.root, "fixed-transport.mjs");
+			writeFileSync(
+				transport,
+				`import assert from "node:assert/strict"; import {Socket} from "node:net";
+		Socket.prototype.connect = function(){throw Error("Fixture network forbidden");};
+		const transport = async function(url, init) {
+		 assert.equal(String(url), "https://fixture.invalid/chat/completions");
+		 assert.equal(init.redirect, "error"); const data=JSON.parse(init.body);
+		 assert.equal(data.model,"fixed-model"); assert.equal(data.max_tokens,4096);
+		 const response = new Response("inert response"); Object.defineProperty(response,"url",{value:String(url)}); return response;
+		}; globalThis.fetch=transport;process.on("exit",()=>assert.equal(globalThis.fetch,transport));`,
+			);
+			f.spawnProcess.mockImplementation((command, args = [], options) =>
+				spawn(command, ["--import", transport, ...args], options),
+			);
+			Object.assign(f.config, { fallbackModels: ["fixture/fallback-model"] });
+			const execution = createReviewerExecution({
+				getPromptsDir: () =>
+					fileURLToPath(new URL("../src/pr-gate/prompts", import.meta.url)),
+				bindHostSpawner: f.launcher,
+				failureDirectory: f.root,
+			});
+			const result = await execution.runAttempt(
+				{
+					...f.attempt,
+					diff: "owned fixture diff",
+					testPlan: "owned fixture plan",
+				},
+				f.ctx,
+			);
+			expect(f.resolveAuth).toHaveBeenCalledOnce();
+			expect(f.spawnProcess).toHaveBeenCalledOnce();
+			expect(result.terminationConfirmed).toBe(true);
+			expect(result.startupIdentity?.evaluationDigest).toBe(
+				result.evaluationObservation?.configurationDigest,
+			);
+			expect(result.evaluationObservation).toMatchObject({
+				requestCount: 1,
+				sentRequests: 1,
+				refusal: null,
+				restored: true,
+			});
+			expect(evaluationObservationValid(result.evaluationObservation)).toBe(
+				true,
+			);
+			expect(result.evaluationObservation?.requestCount).toBe(1);
+			expect(result.retryableProviderFailure).toBeUndefined();
+			expect(result.report?.status).toBe(transientFailure ? undefined : "PASS");
+			await result[EVALUATION_CLEANUP]?.discard();
+		});
+
 	it("private evaluator cleans its exact root when child creation never starts", async () => {
 		const f = supervisedFixture(false, {}, { evaluation: "bounded-v1" });
 		let owned = "";
