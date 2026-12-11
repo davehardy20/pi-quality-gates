@@ -15,11 +15,11 @@ Pi discovers the extension via `package.json` → `"pi": { "extensions": ["./src
 Both subsystems subscribe to Pi lifecycle events via `pi.on(...)`:
 
 | Event | Linter | PR Gate |
-|---|---|---|
+| --- | --- | --- |
 | `session_start` | `orchestrator.initialize(ctx)` | — |
 | `session_tree` | `orchestrator.onSessionTree(ctx)` | — |
 | `session_shutdown` | `orchestrator.shutdown(ctx)` | cancel pending reviews, clear timers/tokens, suppress late completion |
-| `tool_execution_start` | `orchestrator.onToolExecutionStart(event)` | — |
+| `tool_execution_start` | `orchestrator.onToolExecutionStart(event, ctx)` | — |
 | `tool_execution_end` | `orchestrator.onToolExecutionEnd(event, ctx)` | — |
 | `turn_end` | `orchestrator.onTurnEnd(ctx)` | — |
 | `tool_call` | — | `push-gate-hook` handler (veto) |
@@ -143,7 +143,7 @@ Source: `src/pr-gate/index.ts`, `src/pr-gate/pr-review-dispatch.ts` (`isLinterCl
 ## TypeScript configuration
 
 | Config | Purpose |
-|---|---|
+| --- | --- |
 | `tsconfig.json` | Base: ES2022, NodeNext, strict, noEmit. Includes `src/**/*.ts` and `test/**/*.ts`. Types: `node`, `vitest/globals`. |
 | `tsconfig.build.json` | Extends base: noEmit=false, declaration=true, rootDir=`src`, outDir=`dist`, types=`node` only. |
 

@@ -1,10 +1,11 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { stopAllLspClients } from "../shared/lsp-service.js";
+import { isWithinDirectory } from "../shared/path-utils.js";
 import { isQualityGatesSubAgentRuntime } from "../shared/runtime-detection.js";
 import {
 	DEFAULT_CONFIG,
@@ -29,6 +30,7 @@ import type {
 } from "./types.js";
 
 export interface LinterOrchestratorDependencies {
+	stopLspClients?: typeof stopAllLspClients;
 	existsSync: typeof existsSync;
 	loadLinterConfig: typeof loadLinterConfig;
 	createPipeline: (
@@ -58,7 +60,6 @@ interface LinterControllerState {
 	pendingFixReportId: number | null;
 	cooldownMs: number;
 	reportMode: ReportMode;
-	recentlyClean: Map<string, { mtimeMs: number; size: number }>;
 	lspConfig: LspDiagnosticsConfig;
 	isSubAgentRuntime: boolean;
 }
@@ -87,7 +88,10 @@ export interface LinterOrchestrator {
 	initialize(ctx: ExtensionContext): Promise<void>;
 	onSessionTree(ctx: ExtensionContext): Promise<void>;
 	shutdown(ctx: ExtensionContext): Promise<void>;
-	onToolExecutionStart(event: LinterToolExecutionEvent): void;
+	onToolExecutionStart(
+		event: LinterToolExecutionEvent,
+		ctx?: ExtensionContext,
+	): Promise<void>;
 	onToolExecutionEnd(
 		event: LinterToolExecutionEvent,
 		ctx: ExtensionContext,
@@ -97,27 +101,33 @@ export interface LinterOrchestrator {
 	getStateSnapshot(): LinterStateSnapshot;
 }
 
-function normalizeFilePath(path: string | undefined): string | null {
+function normalizeFilePath(
+	path: string | undefined,
+	cwd = process.cwd(),
+): string | null {
 	if (!path) return null;
 	try {
-		return resolve(path);
+		return resolve(cwd, path);
 	} catch {
 		return null;
 	}
 }
 
-function detectModifiedFilesFromToolEvent(event: {
-	toolName?: string;
-	args?: Record<string, unknown>;
-	input?: Record<string, unknown>;
-}): string[] {
+function detectModifiedFilesFromToolEvent(
+	event: {
+		toolName?: string;
+		args?: Record<string, unknown>;
+		input?: Record<string, unknown>;
+	},
+	cwd = process.cwd(),
+): string[] {
 	const params = event.args ?? event.input;
 	switch (event.toolName) {
 		case "write":
 		case "edit":
 		case "create_text_file": {
 			const path = typeof params?.path === "string" ? params.path : undefined;
-			const normalized = normalizeFilePath(path);
+			const normalized = normalizeFilePath(path, cwd);
 			return normalized ? [normalized] : [];
 		}
 		case "hashline_edit": {
@@ -126,23 +136,25 @@ function detectModifiedFilesFromToolEvent(event: {
 			const rename =
 				typeof params?.rename === "string" ? params.rename : undefined;
 			if (rename) {
-				const renamed = normalizeFilePath(rename);
+				const renamed = normalizeFilePath(rename, cwd);
 				return renamed ? [renamed] : [];
 			}
-			const normalized = normalizeFilePath(path);
+			const normalized = normalizeFilePath(path, cwd);
 			return normalized ? [normalized] : [];
 		}
 		case "lsp_rename": {
 			const path =
 				typeof params?.filePath === "string" ? params.filePath : undefined;
-			const normalized = normalizeFilePath(path);
+			const normalized = normalizeFilePath(path, cwd);
 			return normalized ? [normalized] : [];
 		}
 		case "ast_grep_replace": {
 			const paths = params?.paths;
 			if (Array.isArray(paths)) {
 				return paths
-					.map((p) => (typeof p === "string" ? normalizeFilePath(p) : null))
+					.map((p) =>
+						typeof p === "string" ? normalizeFilePath(p, cwd) : null,
+					)
 					.filter((p): p is string => Boolean(p));
 			}
 			return [];
@@ -152,17 +164,20 @@ function detectModifiedFilesFromToolEvent(event: {
 	}
 }
 
-function detectModifiedFilesFromToolResult(event: {
-	toolName?: string;
-	result?: Record<string, unknown>;
-}): string[] | null {
+function detectModifiedFilesFromToolResult(
+	event: {
+		toolName?: string;
+		result?: Record<string, unknown>;
+	},
+	cwd = process.cwd(),
+): string[] | null {
 	// Shared contract: any mutating tool can emit details.modifiedFiles
 	if (event.result?.details) {
 		const details = event.result.details as Record<string, unknown>;
 		const modifiedFiles = details.modifiedFiles;
 		if (Array.isArray(modifiedFiles)) {
 			return modifiedFiles
-				.map((p) => (typeof p === "string" ? normalizeFilePath(p) : null))
+				.map((p) => (typeof p === "string" ? normalizeFilePath(p, cwd) : null))
 				.filter((p): p is string => Boolean(p));
 		}
 	}
@@ -176,7 +191,7 @@ function detectModifiedFilesFromToolResult(event: {
 			return Object.keys(changes)
 				.map((uri) => {
 					try {
-						return normalizeFilePath(new URL(uri).pathname);
+						return normalizeFilePath(new URL(uri).pathname, cwd);
 					} catch {
 						return null;
 					}
@@ -203,16 +218,12 @@ function getFileStats(
 	}
 }
 
-function isStillClean(
-	filePath: string,
-	recentlyClean: Map<string, { mtimeMs: number; size: number }>,
-	statFn: LinterOrchestratorDependencies["statSync"],
-): boolean {
-	const cached = recentlyClean.get(filePath);
-	if (!cached) return false;
-	const current = getFileStats(filePath, statFn);
-	if (!current) return false;
-	return current.mtimeMs === cached.mtimeMs && current.size === cached.size;
+function physicalPath(file: string): string {
+	try {
+		return realpathSync(file);
+	} catch {
+		return file;
+	}
 }
 
 function parseFixReportId(args: string | undefined): number | null {
@@ -354,17 +365,88 @@ export function createLinterOrchestrator(
 		pendingFixReportId: null,
 		cooldownMs: DEFAULT_CONFIG.cooldownMs ?? 15_000,
 		reportMode: DEFAULT_CONFIG.reportMode ?? "report-only",
-		recentlyClean: new Map<string, { mtimeMs: number; size: number }>(),
 		lspConfig: DEFAULT_CONFIG.lsp ?? { enabled: false },
 		isSubAgentRuntime: deps.isQualityGatesSubAgentRuntime(),
 	};
 
-	const cwd = () => process.cwd();
+	let activeRoot = process.cwd();
+	const cwd = () => activeRoot;
+	const editVersions = new Map<string, number>();
+	let editEpoch = 0;
+	const pendingRoots = new Map<string, { root: string; generation: number }>();
+	function invalidate(file: string): void {
+		editEpoch++;
+		editVersions.set(file, (editVersions.get(file) ?? 0) + 1);
+	}
 	const unresolved = new Map<
 		string,
-		{ kind: "findings" | "tool-error"; report: string; toolError?: boolean }
+		{
+			kind: "findings" | "tool-error";
+			report: string;
+			toolError?: boolean;
+			projects?: Array<{ root: string; key: string }>;
+		}
 	>();
 	let generation = 0;
+	let activeRun: { abort: AbortController; settled: Promise<unknown> } | null =
+		null;
+	async function cancelActiveRun(
+		ctx: ExtensionContext,
+		retry: () => Promise<void>,
+	): Promise<boolean> {
+		const previous = activeRun;
+		const expectedGeneration = generation;
+		previous?.abort.abort();
+		// LSP shutdown must start alongside cancellation: it can settle a waiter
+		// which does not itself observe the run signal.
+		const run = {
+			abort: new AbortController(),
+			settled: Promise.allSettled([
+				previous?.settled,
+				(deps.stopLspClients ?? stopAllLspClients)(ctx),
+			]),
+		};
+		activeRun = run;
+		safeSetStatus(ctx, "post-turn-linter: waiting for validation cleanup");
+		run.abort.abort();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settled = await Promise.race([
+			run.settled.then(
+				() => true,
+				() => true,
+			),
+			new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), 1500);
+			}),
+		]);
+		if (timer) clearTimeout(timer);
+		if (!settled) {
+			safeSetStatus(
+				ctx,
+				"post-turn-linter: cleanup unconfirmed; run slot held",
+			);
+			safeNotify(
+				ctx,
+				"Linter cleanup is unconfirmed. No replacement run can start until owned work settles; the pending lifecycle operation will resume automatically.",
+				"error",
+			);
+			void run.settled
+				.then(async () => {
+					if (activeRun === run) activeRun = null;
+					if (generation === expectedGeneration) await retry();
+				})
+				.catch((error) =>
+					safeNotify(
+						ctx,
+						`Linter lifecycle recovery failed: ${String(error)}`,
+						"error",
+					),
+				);
+			return false;
+		}
+		if (activeRun === run) activeRun = null;
+		return true;
+	}
 	let deferredLint: unknown = null;
 	function cancelDeferredLint(): void {
 		if (deferredLint !== null) {
@@ -471,12 +553,43 @@ export function createLinterOrchestrator(
 		safeSetStatus(ctx, "post-turn-linter: running");
 
 		const runGeneration = generation;
-		const pipeline = deps.createPipeline(cwd(), state.lspConfig, ctx);
+		const runRoot = cwd();
+		const runEditEpoch = editEpoch;
+		const pendingAtStart = [...state.pendingToolFiles.values()].flat();
+		const snapshots = new Map(
+			filesToLint.map((file) => [
+				file,
+				{
+					stats: getFileStats(file, deps.statSync),
+					version: editVersions.get(file) ?? 0,
+					pending: [...state.pendingToolFiles.values()].some((files) =>
+						files.includes(file),
+					),
+				},
+			]),
+		);
+		const pipeline = deps.createPipeline(runRoot, state.lspConfig, ctx);
 		let result: CombinedValidationOutcome;
 		try {
-			result = await pipeline.runChecks(
+			const abort = new AbortController();
+			const settled = pipeline.runChecks(
 				filesToLint.filter((file) => deps.existsSync(file)),
+				abort.signal,
+				(message) => {
+					safeSetStatus(
+						ctx,
+						"post-turn-linter: cleanup unconfirmed; run slot held",
+					);
+					safeNotify(ctx, message, "error");
+				},
 			);
+			const owned = { abort, settled };
+			activeRun = owned;
+			try {
+				result = await settled;
+			} finally {
+				if (activeRun === owned) activeRun = null;
+			}
 		} catch (error) {
 			const report = `Linter failed: ${error instanceof Error ? error.message : String(error)}`;
 			result = {
@@ -492,21 +605,90 @@ export function createLinterOrchestrator(
 		}
 		if (state.shutDown || generation !== runGeneration) return;
 
+		const racedProject = result.projectValidations?.some(
+			(project) =>
+				(editEpoch !== runEditEpoch ||
+					pendingAtStart.some((file) =>
+						isWithinDirectory(physicalPath(file), project.root),
+					)) &&
+				project.clean,
+		);
+		const changed = filesToLint.filter((file) => {
+			if (!deps.existsSync(file)) return false;
+			const before = snapshots.get(file);
+			const after = getFileStats(file, deps.statSync);
+			return (
+				!!racedProject ||
+				!before?.stats ||
+				!after ||
+				before.pending ||
+				before.version !== (editVersions.get(file) ?? 0) ||
+				before.stats.mtimeMs !== after.mtimeMs ||
+				before.stats.size !== after.size ||
+				[...state.pendingToolFiles.values()].some((files) =>
+					files.includes(file),
+				)
+			);
+		});
+		if (changed.length) {
+			for (const file of changed) {
+				state.modifiedFiles.add(file);
+			}
+			result = {
+				...result,
+				kind: result.kind === "findings" ? "findings" : "tool-error",
+				report: [
+					result.report,
+					"Files changed during validation; a fresh check is required.",
+				]
+					.filter(Boolean)
+					.join("\n"),
+				cleanFiles: (
+					result.cleanFiles ??
+					(result.kind === "clean" ? result.checkedFiles : [])
+				).filter((file) => !changed.includes(file)),
+				hasToolErrors: true,
+				projectValidations: result.projectValidations?.map((project) => ({
+					...project,
+					clean: false,
+				})),
+				toolErrorFiles: [
+					...new Set([...(result.toolErrorFiles ?? []), ...changed]),
+				],
+			};
+		}
 		const checked = result.checkedFiles ?? filesToLint;
 		const verifiedClean =
 			result.cleanFiles ?? (result.kind === "clean" ? checked : []);
 		for (const file of unresolved.keys()) {
 			if (!deps.existsSync(file)) unresolved.delete(file);
 		}
+		for (const [file, prior] of unresolved) {
+			if (
+				prior.projects?.length &&
+				prior.projects.every((project) =>
+					result.projectValidations?.some(
+						(check) =>
+							check.clean &&
+							check.root === project.root &&
+							check.key === project.key,
+					),
+				)
+			)
+				unresolved.delete(file);
+		}
+
 		for (const file of verifiedClean) {
-			unresolved.delete(file);
-			const stats = getFileStats(file, deps.statSync);
-			if (stats) state.recentlyClean.set(file, stats);
+			if (!unresolved.get(file)?.projects?.length) unresolved.delete(file);
 		}
 		if (result.kind !== "clean") {
 			const cleanSet = new Set(verifiedClean);
 			const failedCoverage = [
-				...new Set([...checked, ...(result.toolErrorFiles ?? [])]),
+				...new Set([
+					...checked,
+					...result.affectedFiles,
+					...(result.toolErrorFiles ?? []),
+				]),
 			];
 			for (const file of failedCoverage.length ? failedCoverage : filesToLint) {
 				if (cleanSet.has(file)) continue;
@@ -519,12 +701,20 @@ export function createLinterOrchestrator(
 							: result.toolErrorFiles?.includes(file)
 								? "tool-error"
 								: result.kind,
-					report: retainFileReport(result.report, file, cwd()),
+					report: result.affectedFiles.length
+						? retainFileReport(result.report, file, cwd())
+						: result.report,
+					projects: result.projectValidations
+						?.filter(
+							(project) =>
+								!project.clean &&
+								isWithinDirectory(physicalPath(file), project.root),
+						)
+						.map(({ root, key }) => ({ root, key })),
 					toolError:
 						result.kind === "tool-error" ||
 						result.toolErrorFiles?.includes(file),
 				});
-				state.recentlyClean.delete(file);
 			}
 		}
 		if (unresolved.size > 0) {
@@ -578,6 +768,7 @@ export function createLinterOrchestrator(
 						file,
 						kind: value.kind,
 						toolError: value.toolError,
+						projects: value.projects,
 					})),
 				},
 			});
@@ -674,6 +865,7 @@ export function createLinterOrchestrator(
 					file,
 					kind: value.kind,
 					toolError: value.toolError,
+					projects: value.projects,
 				})),
 				summary: summary.details,
 			},
@@ -694,9 +886,16 @@ export function createLinterOrchestrator(
 	}
 
 	async function initialize(ctx: ExtensionContext): Promise<void> {
-		generation += 1;
+		const initGeneration = ++generation;
+		state.shutDown = true;
 		cancelDeferredLint();
+		if (!(await cancelActiveRun(ctx, () => initialize(ctx)))) return;
+		if (generation !== initGeneration) return;
+		activeRoot = resolve(ctx.cwd || process.cwd());
+		editVersions.clear();
+		pendingRoots.clear();
 		const config = await deps.loadLinterConfig(cwd());
+		if (generation !== initGeneration) return;
 		const persistedLspConfig = reconstructLspConfig(ctx);
 		const persistedLatestReport = reconstructLatestReport(ctx);
 		state.modifiedFiles.clear();
@@ -711,7 +910,6 @@ export function createLinterOrchestrator(
 		state.latestReportId = persistedLatestReport?.reportId ?? 0;
 		state.latestReportSidecar = persistedLatestReport?.sidecar ?? null;
 		state.pendingFixReportId = null;
-		state.recentlyClean.clear();
 		unresolved.clear();
 		const branch = ctx.sessionManager?.getBranch?.() ?? [];
 		for (let i = branch.length - 1; i >= 0; i--) {
@@ -730,6 +928,7 @@ export function createLinterOrchestrator(
 							file: string;
 							kind: "findings" | "tool-error";
 							toolError?: boolean;
+							projects?: Array<{ root: string; key: string }>;
 						}>;
 				  }
 				| undefined;
@@ -746,6 +945,13 @@ export function createLinterOrchestrator(
 			for (const item of saved)
 				unresolved.set(item.file, {
 					kind: item.kind,
+					projects:
+						"projects" in item && Array.isArray(item.projects)
+							? item.projects.filter(
+									(p): p is { root: string; key: string } =>
+										typeof p?.root === "string" && typeof p?.key === "string",
+								)
+							: undefined,
 					toolError:
 						"toolError" in item
 							? item.toolError === true
@@ -777,8 +983,8 @@ export function createLinterOrchestrator(
 		state.shutDown = true;
 		generation += 1;
 		cancelDeferredLint();
+		if (!(await cancelActiveRun(ctx, () => shutdown(ctx)))) return;
 		unresolved.clear();
-		await stopAllLspClients(ctx);
 		state.modifiedFiles.clear();
 		state.pendingToolFiles.clear();
 		state.runInProgress = false;
@@ -787,21 +993,43 @@ export function createLinterOrchestrator(
 		state.latestReportId = 0;
 		state.pendingFixReportId = null;
 		state.latestReportSidecar = null;
-		state.recentlyClean.clear();
 		safeSetStatus(ctx, "");
 	}
 
-	function onToolExecutionStart(event: LinterToolExecutionEvent): void {
-		const filePaths = detectModifiedFilesFromToolEvent(event);
+	async function onToolExecutionStart(
+		event: LinterToolExecutionEvent,
+		ctx?: ExtensionContext,
+	): Promise<void> {
+		if (ctx?.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
+		const root = resolve(ctx?.cwd || cwd());
+		const filePaths = detectModifiedFilesFromToolEvent(event, root);
 		if (filePaths.length === 0) return;
+		for (const file of filePaths) invalidate(file);
 		state.pendingToolFiles.set(event.toolCallId, filePaths);
+		pendingRoots.set(event.toolCallId, { root, generation });
 	}
 
 	async function onToolExecutionEnd(
 		event: LinterToolExecutionEvent,
 		ctx: ExtensionContext,
 	): Promise<void> {
-		const resultFiles = detectModifiedFilesFromToolResult(event);
+		const root = resolve(ctx.cwd || cwd());
+		const pendingRoot = pendingRoots.get(event.toolCallId);
+		pendingRoots.delete(event.toolCallId);
+		if (
+			root !== cwd() ||
+			(pendingRoot &&
+				(pendingRoot.root !== root || pendingRoot.generation !== generation))
+		) {
+			state.pendingToolFiles.delete(event.toolCallId);
+			safeNotify(
+				ctx,
+				"post-turn-linter: context changed; reinitialize before checking files",
+				"error",
+			);
+			return;
+		}
+		const resultFiles = detectModifiedFilesFromToolResult(event, root);
 		let filePaths: string[];
 		if (resultFiles) {
 			state.pendingToolFiles.delete(event.toolCallId);
@@ -810,6 +1038,7 @@ export function createLinterOrchestrator(
 			filePaths = state.pendingToolFiles.get(event.toolCallId) ?? [];
 			state.pendingToolFiles.delete(event.toolCallId);
 		}
+		for (const file of filePaths) invalidate(file);
 		if (event.isError || filePaths.length === 0) return;
 
 		const beforeSize = state.modifiedFiles.size;
@@ -821,11 +1050,7 @@ export function createLinterOrchestrator(
 			}
 			if (state.modifiedFiles.size >= MAX_MODIFIED_FILES) break;
 
-			if (isStillClean(filePath, state.recentlyClean, deps.statSync)) {
-				continue;
-			}
 			state.modifiedFiles.add(filePath);
-			state.recentlyClean.delete(filePath);
 		}
 
 		if (state.modifiedFiles.size !== beforeSize) {
@@ -837,6 +1062,7 @@ export function createLinterOrchestrator(
 	}
 
 	async function onTurnEnd(ctx: ExtensionContext): Promise<void> {
+		if (ctx.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
 		if (state.runInProgress) return;
 		if (state.shutDown) return;
 		if (state.modifiedFiles.size === 0) return;
@@ -875,6 +1101,7 @@ export function createLinterOrchestrator(
 			description:
 				"Run post-turn-linter now. Optionally pass file paths separated by spaces. Use --no-fix to report without triggering a follow-up fix turn.",
 			handler: async (args, ctx) => {
+				if (ctx.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
 				if (state.runInProgress) {
 					safeNotify(
 						ctx,
@@ -892,7 +1119,7 @@ export function createLinterOrchestrator(
 				const shouldTriggerFixTurn = !rawArgs.includes("--no-fix");
 				const requestedFiles = tokenizeArgs(rawArgs)
 					.filter((part) => part !== "--no-fix")
-					.map((filePath) => normalizeFilePath(filePath))
+					.map((filePath) => normalizeFilePath(filePath, ctx.cwd || cwd()))
 					.filter((filePath): filePath is string => Boolean(filePath))
 					.filter((filePath) => deps.existsSync(filePath));
 

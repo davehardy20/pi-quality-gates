@@ -20,9 +20,13 @@ export function createLspAdapter(options: LspAdapterOptions): LinterAdapter {
 	return {
 		name: "LSP diagnostics",
 		key: "lsp",
-		run: async (filePaths: string[]): Promise<ValidationOutcome> => {
+		run: async (
+			filePaths: string[],
+			cwd: string,
+			signal?: AbortSignal,
+		): Promise<ValidationOutcome> => {
 			return runQueuedLspChecks(
-				{ filePaths, cwd: process.cwd(), ctx, config },
+				{ filePaths, cwd, ctx, config, signal },
 				{ getLspClient },
 			);
 		},
@@ -91,10 +95,12 @@ export async function runQueuedLspChecks(
 		cwd: string;
 		ctx: LspServiceContext;
 		config: LspDiagnosticsConfig;
+		signal?: AbortSignal;
 	},
 	deps: LspCheckDependencies = { getLspClient },
 ): Promise<ValidationOutcome> {
-	const { filePaths, ctx, config } = args;
+	const { filePaths, ctx, config, signal } = args;
+	signal?.throwIfAborted();
 
 	if (!config.enabled) {
 		return {
@@ -122,6 +128,7 @@ export async function runQueuedLspChecks(
 	const outcomes: ValidationOutcome[] = [];
 
 	for (const files of grouped.values()) {
+		signal?.throwIfAborted();
 		const filesToSync = files
 			.slice(0, maxFiles)
 			.sort((a, b) => a.localeCompare(b));
@@ -130,8 +137,10 @@ export async function runQueuedLspChecks(
 			const client = await deps.getLspClient(filesToSync[0], ctx);
 			if (!client) continue;
 
+			signal?.throwIfAborted();
 			await client.syncFiles(filesToSync);
 			await client.waitForDiagnostics(config.settleMs ?? 500);
+			signal?.throwIfAborted();
 
 			const reportLines: string[] = [];
 			const affectedFiles: string[] = [];

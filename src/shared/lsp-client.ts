@@ -184,7 +184,7 @@ export class LSPClient {
 		}
 
 		proc.stderr.on("data", (chunk: Buffer) => {
-			stderrBuffer += chunk.toString("utf-8");
+			stderrBuffer = (stderrBuffer + chunk.toString("utf-8")).slice(-65536);
 		});
 
 		// Check immediate exit

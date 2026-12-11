@@ -8,10 +8,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_CONFIG } from "../src/linter/config-loader.js";
+import { createLinterOrchestrator } from "../src/linter/orchestrator.js";
 import {
 	ownedCommandLimits,
 	runOwnedCommand,
 } from "../src/linter/owned-command.js";
+import { createLinterPipeline } from "../src/linter/pipeline.js";
 
 const roots: string[] = [];
 const root = () => {
@@ -280,5 +283,70 @@ describe("owned linter processes", () => {
 		});
 		expect(result.exitCode).toBeNull();
 		expect(result.output).toContain("cancelled");
+	});
+	it("shutdown cancels and waits for the actual pipeline child before releasing the slot", async () => {
+		const cwd = root();
+		const file = join(cwd, "a.py");
+		const pidFile = join(cwd, "pid");
+		const script = join(cwd, "lint.cjs");
+		writeFileSync(file, "x = 1\n");
+		writeFileSync(
+			script,
+			`require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.on('SIGTERM',()=>{});setInterval(()=>{},1000);`,
+		);
+		const config = {
+			...DEFAULT_CONFIG,
+			cooldownMs: 0,
+			reportMode: "report-only" as const,
+			linters: {
+				".py": {
+					type: "cli" as const,
+					name: "fixture",
+					command: process.execPath,
+					args: [script],
+				},
+			},
+		};
+		const messages: unknown[] = [];
+		const ctx = {
+			cwd,
+			hasUI: false,
+			isIdle: () => true,
+			sessionManager: { getBranch: () => [], getSessionFile: () => null },
+		};
+		const orchestrator = createLinterOrchestrator(
+			{ sendMessage: (m: unknown) => messages.push(m) } as never,
+			{
+				existsSync: (await import("node:fs")).existsSync,
+				loadLinterConfig: async () => config,
+				createPipeline: () => createLinterPipeline({ cwd, config }),
+				setTimeout,
+				statSync: (await import("node:fs")).statSync,
+				writeLinterReportSidecar: async () => {
+					throw new Error("unused");
+				},
+				recoverLinterReportSidecar: async () => {
+					throw new Error("unused");
+				},
+				isQualityGatesSubAgentRuntime: () => false,
+			},
+		);
+		await orchestrator.initialize(ctx as never);
+		await orchestrator.onToolExecutionEnd(
+			{ toolCallId: "write", result: { details: { modifiedFiles: [file] } } },
+			ctx as never,
+		);
+		const run = orchestrator.onTurnEnd(ctx as never);
+		await vi.waitFor(() =>
+			expect(readFileSync(pidFile, "utf8")).toMatch(/^\d+$/),
+		);
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		const stopping = orchestrator.shutdown(ctx as never);
+		expect(orchestrator.getStateSnapshot().runInProgress).toBe(true);
+		await stopping;
+		await run;
+		expect(alive(pid)).toBe(false);
+		expect(messages).toEqual([]);
+		expect(orchestrator.getStateSnapshot().runInProgress).toBe(false);
 	});
 });

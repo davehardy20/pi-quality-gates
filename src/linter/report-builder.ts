@@ -1,6 +1,9 @@
-import { promises as fs } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
-import { normalizeAndSortPaths } from "../shared/path-utils.js";
+import { constants, promises as fs } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+import {
+	isWithinDirectory,
+	normalizeAndSortPaths,
+} from "../shared/path-utils.js";
 
 const CODE_CONTEXT_LINES = 2;
 const MAX_EXCERPT_RANGES = 12;
@@ -79,8 +82,9 @@ export function extractAffectedFiles(
 export async function buildCodeExcerptSection(
 	report: string,
 	directory: string,
+	scope?: import("./types.js").ValidationScope,
 ): Promise<string> {
-	if (!report.trim()) return "";
+	if (!scope || !report.trim()) return "";
 
 	const issueLocations = extractIssueLocations(report, directory).slice(
 		0,
@@ -96,9 +100,73 @@ export async function buildCodeExcerptSection(
 	}
 
 	const sections: string[] = [];
+	const physicalDirectory = await fs.realpath(directory).catch(() => "");
+	let readBytes = 0;
+	const maxFileBytes = 256 * 1024;
+	const maxTotalBytes = 1024 * 1024;
+	const roots = await Promise.all(
+		scope.projectRoots.map((root) =>
+			fs
+				.realpath(root)
+				.then((actual) => (actual === root ? root : ""))
+				.catch(() => ""),
+		),
+	);
+
 	for (const [filePath, rawLineNumbers] of byFile.entries()) {
 		try {
-			const fileContent = await fs.readFile(filePath, "utf8");
+			// Lexical permission is checked before opening; physical identity is checked
+			// on the opened descriptor before reading any source bytes.
+			if (
+				!scope.files.includes(filePath) &&
+				!scope.projectRoots.some((root) => isWithinDirectory(filePath, root))
+			)
+				continue;
+			const physical = await fs.realpath(filePath);
+			const explicitFile =
+				scope.files.includes(filePath) &&
+				physicalDirectory &&
+				isWithinDirectory(filePath, directory) &&
+				physical === resolve(physicalDirectory, relative(directory, filePath));
+			const projectFile = roots.some(
+				(root) => root && isWithinDirectory(physical, root),
+			);
+			if (!explicitFile && !projectFile) continue;
+			if ((await fs.lstat(filePath)).isSymbolicLink()) continue;
+			const handle = await fs.open(
+				filePath,
+				constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+			);
+			let fileContent: string;
+			try {
+				const before = await handle.stat();
+				const actual = await fs.stat(physical);
+				if (
+					!before.isFile() ||
+					before.dev !== actual.dev ||
+					before.ino !== actual.ino ||
+					before.size > maxFileBytes ||
+					readBytes + before.size > maxTotalBytes
+				)
+					continue;
+				const buffer = Buffer.alloc(
+					Math.min(maxFileBytes + 1, before.size + 1),
+				);
+				const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+				readBytes += bytesRead;
+				const after = await handle.stat();
+				if (
+					bytesRead > maxFileBytes ||
+					before.size !== after.size ||
+					before.mtimeMs !== after.mtimeMs ||
+					before.ctimeMs !== after.ctimeMs ||
+					(await fs.realpath(filePath)) !== physical
+				)
+					continue;
+				fileContent = buffer.subarray(0, bytesRead).toString("utf8");
+			} finally {
+				await handle.close();
+			}
 			const fileLines = fileContent.split(/\r?\n/);
 			const lineNumbers = Array.from(new Set(rawLineNumbers)).sort(
 				(a, b) => a - b,
@@ -149,7 +217,7 @@ function formatExcerptBlock(
 		.map((line, index) => {
 			const lineNumber = startLine + index;
 			const marker = highlightedLines.has(lineNumber) ? ">" : " ";
-			return `${marker} ${String(lineNumber).padStart(4, " ")} | ${line}`;
+			return `${marker} ${String(lineNumber).padStart(4, " ")} | ${line.slice(0, 400)}`;
 		})
 		.join("\n");
 
