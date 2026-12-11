@@ -1371,7 +1371,9 @@ export function createLinterOrchestrator(
 		await overflowTail.catch(() => undefined);
 		if (generation !== initGeneration) return;
 		await overflowLedger.attach(cwd(), generation, overflowHead);
+		if (generation !== initGeneration) return;
 		await refreshOverflow(ctx);
+		if (generation !== initGeneration) return;
 
 		state.reportMode =
 			config.reportMode ?? DEFAULT_CONFIG.reportMode ?? "report-only";

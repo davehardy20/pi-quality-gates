@@ -327,6 +327,50 @@ describe("post-turn linter state transitions", () => {
 		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
+	it("routes a large event waiting on held initialization through durable bounded overflow", async () => {
+		vi.useFakeTimers();
+		let finish!: (value: CombinedValidationOutcome) => void;
+		let first = true;
+		const f = await fixture(
+			async (files) => {
+				if (first) {
+					first = false;
+					return new Promise((resolve) => {
+						finish = resolve;
+					});
+				}
+				return clean(files);
+			},
+			0,
+			{ cwd: "/repo", overflowLedger: queueLedger() },
+		);
+		const old = f.turn([a]);
+		await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+		const init = f.orchestrator.initialize(f.ctx as never);
+		await vi.advanceTimersByTimeAsync(1500);
+		await init;
+		const files = Array.from({ length: 1001 }, (_, i) => `/repo/fresh-${i}.ts`);
+		let accepted = false;
+		const event = f.queue(files).then(() => {
+			accepted = true;
+		});
+		await Promise.resolve();
+		expect(accepted).toBe(false);
+		finish(clean([a]));
+		await old;
+		await event;
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1001);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1000);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[1]?.[0]).toHaveLength(1000);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[2]?.[0]).toHaveLength(1);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("restores pending overflow for its root and never merges another root's obligations", async () => {
 		vi.useFakeTimers();
 		const files = Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`);
