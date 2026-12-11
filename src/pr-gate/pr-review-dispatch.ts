@@ -10,6 +10,7 @@ import type {
 import type { ReviewConfig } from "../shared/review-config.js";
 import {
 	createReviewDeadline,
+	type ReviewDeadline,
 	reviewDeadlineDiagnostic,
 } from "../shared/review-deadline.js";
 import { formatReportForDisplay } from "../shared/review-report.js";
@@ -37,12 +38,25 @@ import {
 	resolvePrReviewConfig,
 } from "./pr-review-config.js";
 import { type OwnerReviewBrief, renderReviewBrief } from "./review-brief.js";
+import { TERMINAL_ASSESSMENT } from "./review-observations.js";
+import {
+	buildReviewOutcome,
+	cachedReviewOutcome,
+	OUTCOMES_BY_TOKEN,
+	type OutcomeFacts,
+	type OutcomeRegistry,
+	type ReviewOutcome,
+} from "./review-outcome.js";
 import {
 	classifyReviewerFailure,
 	type ReviewerExecution,
 	type ReviewerResult,
 	reviewDeadlineExceeded,
 } from "./reviewer.js";
+import {
+	type AssessmentSidecar,
+	writeReviewerAssessment,
+} from "./reviewer-failure-output.js";
 import {
 	createReviewerRuntimeReceipt,
 	type ReviewerRuntimeReceipt,
@@ -62,6 +76,7 @@ import {
 	matchesRequiredValidationProof,
 	type OwnedReviewState,
 	PENDING_REVIEW_CLEANUP,
+	RETAINED_ASSESSMENT,
 } from "./validation-runtime.js";
 
 /**
@@ -159,6 +174,8 @@ function realpathOrUndefined(filePath: string): string | undefined {
 export interface PrReviewDispatchDeps {
 	/** Explicit inert/standalone owner mode; production coordinator always supplies runId. */
 	standaloneMode?: boolean;
+	/** Private assessment-only persistence seam; never an authorization input. */
+	writeAssessment?: typeof writeReviewerAssessment;
 	getHeadSha: (cwd: string) => string;
 	/**
 	 * Whether the worktree has no uncommitted tracked changes vs HEAD. The host
@@ -235,11 +252,16 @@ export interface PrReviewDispatchDeps {
 	reviewerExecution: ReviewerExecution;
 }
 
+interface DispatchOutcomeFacts extends OutcomeFacts {
+	deadline?: ReviewDeadline;
+	assessmentSidecar?: AssessmentSidecar;
+}
+
 export interface PrReviewDispatchInput {
 	reviewBrief?: OwnerReviewBrief;
 	runId?: string;
 	ctx: ExtensionContext;
-	state: {
+	state: OutcomeRegistry & {
 		tokens: PassTokenStore;
 		config: {
 			enabled: boolean;
@@ -266,6 +288,8 @@ export interface PrReviewDispatchInput {
 }
 
 export interface PrReviewDispatchResult extends OwnedReviewState {
+	/** Parent observability, never token authority. Optional for injected legacy fixtures. */
+	outcome?: ReviewOutcome;
 	/** Bounded host observations; never consulted by PASS authorization. */
 	runtimeReceipt?: ReviewerRuntimeReceipt;
 	report: ReviewReport | null;
@@ -607,6 +631,7 @@ export function createPrReviewDispatch(
 	async function runPrReview(
 		input: PrReviewDispatchInput,
 		reviewedHeadSha: string,
+		facts: DispatchOutcomeFacts,
 	): Promise<ReviewerResult> {
 		const now = deps.now ?? (() => performance.now());
 		const startedAt = now();
@@ -675,7 +700,13 @@ export function createPrReviewDispatch(
 		const blockedCall = plan.runnerCommands.find((call) => call.blockedReason);
 		const planningBlocker = plan.blockedReason ?? blockedCall?.blockedReason;
 		if (planningBlocker) throw new Error(planningBlocker);
+		facts.expectedCount = plan.runnerCommands.length;
+		facts.legacyZeroPlan = Boolean(
+			deps.reviewerExecution.inspectRepositoryDirectly &&
+				plan.runnerCommands.length === 0,
+		);
 		const runId = input.runId ?? (deps.standaloneMode ? randomUUID() : "");
+		facts.runId = runId;
 		if (!runId)
 			throw new Error("PR review requires the coordinator run identity.");
 		const requiredValidationRequests = planValidationRequests(
@@ -701,6 +732,7 @@ export function createPrReviewDispatch(
 			config.timeoutMs,
 		);
 		const deadline = createReviewDeadline(timeoutMs, now, startedAt);
+		facts.deadline = deadline;
 		if (deadline.remainingMs() <= 0) return reviewDeadlineExceeded(deadline);
 
 		const gathered = deps.reviewerExecution.inspectRepositoryDirectly
@@ -793,6 +825,8 @@ export function createPrReviewDispatch(
 			},
 			ctx,
 		);
+		facts.result = result;
+		facts.timedOut = result.timedOut || deadline.remainingMs() <= 0;
 		// A bridge must not turn a late/timeout report into PASS evidence.
 		if (deadline.remainingMs() <= 0)
 			return reviewDeadlineExceeded(deadline, result);
@@ -801,6 +835,28 @@ export function createPrReviewDispatch(
 			headSha: reviewedHeadSha,
 			requiredCount: plan.runnerCommands.length,
 		});
+		facts.result = result;
+		facts.timedOut = result.timedOut || deadline.remainingMs() <= 0;
+		const observed = result[TERMINAL_ASSESSMENT];
+		facts.assessment =
+			observed?.report ??
+			(requiredProofAccepted ? (result.report ?? undefined) : undefined);
+		if (
+			!requiredProofAccepted &&
+			observed &&
+			!facts.timedOut &&
+			!input.signal?.aborted
+		) {
+			try {
+				facts.assessmentSidecar = await (
+					deps.writeAssessment ?? writeReviewerAssessment
+				)(observed);
+				result.sidecarPath = facts.assessmentSidecar.directory;
+				facts.sidecarDigest = observed.sha256;
+			} catch {
+				/* Persistence failure never promotes or erases the supervised assessment. */
+			}
+		}
 		return {
 			...result,
 			...(!requiredProofAccepted
@@ -824,9 +880,78 @@ export function createPrReviewDispatch(
 	async function dispatch(
 		input: PrReviewDispatchInput,
 	): Promise<PrReviewDispatchResult> {
+		const facts: DispatchOutcomeFacts = {
+			runId: input.runId,
+			publishEligible: false,
+		};
+		let result: PrReviewDispatchResult;
+		try {
+			result = await executeDispatch(input, facts);
+		} catch {
+			result = {
+				report: null,
+				stamped: false,
+				escalated: false,
+				blocked: true,
+				message: "PR review gate: review failed before completion.",
+			};
+		}
+		if (result.outcome?.decisionSource === "CACHED_EXACT_HEAD_TOKEN")
+			return result;
+		facts.cancelled = Boolean(input.signal?.aborted);
+		facts.timedOut ||= Boolean(
+			facts.deadline && facts.deadline.remainingMs() <= 0,
+		);
+		if ((facts.cancelled || facts.timedOut) && facts.assessmentSidecar) {
+			try {
+				await facts.assessmentSidecar.discard();
+			} catch {
+				const pending = Promise.reject<void>(
+					new Error("Assessment cleanup failed."),
+				);
+				void pending.catch(() => {}); // Ownership passes to the coordinator below.
+				result = {
+					...result,
+					report: null,
+					stamped: false,
+					blocked: true,
+					message:
+						"Assessment cleanup failed; owned resources and review slot retained. No PASS.",
+					[PENDING_REVIEW_CLEANUP]: pending,
+				};
+			}
+			facts.sidecarDigest = undefined;
+		}
+		facts.publishEligible = result.stamped && !result.blocked;
+		const outcome = buildReviewOutcome(facts);
+		// Bind only AFTER the existing gate sink stamped this exact token object.
+		if (
+			result.stamped &&
+			!result.blocked &&
+			!facts.cancelled &&
+			facts.headSha
+		) {
+			const token = input.state.tokens.get(facts.headSha);
+			if (token?.sha === facts.headSha)
+				input.state[OUTCOMES_BY_TOKEN]?.set(token, outcome);
+		}
+		return {
+			...result,
+			outcome,
+			...(facts.assessmentSidecar
+				? { [RETAINED_ASSESSMENT]: facts.assessmentSidecar }
+				: {}),
+		};
+	}
+
+	async function executeDispatch(
+		input: PrReviewDispatchInput,
+		facts: DispatchOutcomeFacts,
+	): Promise<PrReviewDispatchResult> {
 		const { ctx, state } = input;
 
 		const headSha = deps.getHeadSha(ctx.cwd);
+		facts.headSha = input.capturedHeadSha ?? headSha;
 		if (
 			!headSha ||
 			(input.capturedHeadSha && input.capturedHeadSha !== headSha)
@@ -848,6 +973,7 @@ export function createPrReviewDispatch(
 				escalated: false,
 				blocked: false,
 				message: `HEAD ${headSha} already has a PASS token. Push will be allowed.`,
+				outcome: cachedReviewOutcome(state, headSha),
 			};
 		}
 
@@ -888,7 +1014,7 @@ export function createPrReviewDispatch(
 		}
 
 		try {
-			const childOutput = await runPrReview(input, headSha);
+			const childOutput = await runPrReview(input, headSha, facts);
 			if (childOutput[PENDING_REVIEW_CLEANUP])
 				return {
 					[PENDING_REVIEW_CLEANUP]: childOutput[PENDING_REVIEW_CLEANUP],
@@ -935,6 +1061,7 @@ export function createPrReviewDispatch(
 			const deadlineBlocker = (): PrReviewDispatchResult | null => {
 				const deadline = childOutput.reviewDeadline;
 				if (deadline && deadline.remainingMs() > 0) return null;
+				facts.timedOut = Boolean(deadline);
 				return {
 					report: null,
 					stamped: false,
@@ -967,6 +1094,27 @@ export function createPrReviewDispatch(
 				};
 			}
 			const report = childOutput.report;
+
+			if (!report && facts.assessment && !facts.timedOut) {
+				return {
+					report: null,
+					stamped: false,
+					escalated: hasCriticalSecurityFinding(facts.assessment),
+					blocked: true,
+					message: [
+						"PR review assessment is parseable, but required native validation did not authorize PASS. No PASS token was stamped.",
+						truncateReviewDiagnostic(
+							formatReportForDisplay(facts.assessment),
+							4_000,
+						),
+						...(facts.sidecarDigest
+							? [
+									"The full supervised assessment was retained privately; see the bounded outcome digest.",
+								]
+							: []),
+					].join("\n\n"),
+				};
+			}
 
 			if (!report && childOutput.timedOut) {
 				return {

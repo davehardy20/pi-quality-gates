@@ -20,7 +20,11 @@ export class ReviewBriefError extends Error {
 	constructor(
 		reason: "INVALID_BRIEF" | "BRIEF_TOO_LARGE" | "PREPARED_HISTORY_INCOMPLETE",
 	) {
-		super(`PR review brief refused: ${reason}. Nothing started.`);
+		super(
+			reason === "PREPARED_HISTORY_INCOMPLETE"
+				? "PR review brief refused: PREPARED_HISTORY_INCOMPLETE. Run /pr-review-brief clear or supply an explicit brief. Nothing started."
+				: `PR review brief refused: ${reason}. Nothing started.`,
+		);
 	}
 }
 

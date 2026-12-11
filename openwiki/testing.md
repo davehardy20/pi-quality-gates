@@ -34,7 +34,7 @@ These are bounded persistence checkpoints, not proof against transient writes or
 
 `scripts/reviewer-sdk-compat-check.mjs` runs the production SDK worker against a
 trusted installed SDK, with inert safe-tool/context-policy fixtures and an
-OpenAI-compatible simulated provider transport. `npm run test:sdk-compat` runs
+OpenAI-compatible simulated provider transport. `npm run test:sdk-compat` builds the current parent code and runs
 both optional SDK contracts; select the installation with
 `PI_REVIEWER_SDK_ROOT=/absolute/path/to/pi-coding-agent`. Authorization to test an
 SDK upgrade covers these isolated checks; they are not part of ordinary Vitest
@@ -49,7 +49,9 @@ hallucinated `bash` call. It then returns a fixed report through the real SDK's
 stream/event lifecycle and checks successful worker completion and the exact
 reported SDK version. A poison project extension and discarded safe-tools
 lifecycle hook detect ambient loading. No real safe command, provider request or
-PASS-token stamping occurs. Live provider/installed-extension smoke tests remain
+PASS-token stamping occurs. The worker contract also feeds real SDK events through the production parent
+supervisor and checks selected-terminal provenance plus separate assessment and
+PASS/FAIL/NOT_RUN native status. Live provider/installed-extension smoke tests remain
 separate; the held startup harness remains unchanged.
 
 ## Framework
@@ -278,3 +280,16 @@ compatibility script checks receipt ordering, a missing required call, failed
 Node phases and no-tool retry against the actual selected SDK. See
 [required validation proof](required-validation-proof.md) for the trust boundary
 and bounds. Inert adapter tests do not prove an external runtime implements v1.
+
+### Outcome and assessment lifecycle regressions
+
+`review-outcome.test.ts` covers native-proof status, blocking counts, honest
+scope/identity and exact-token/state cache binding. `review-observations.test.ts`
+checks the selected-terminal lifecycle predicate, UTF-8 cap, once-redacted exact
+bytes and private file permissions/digests. `review-assessment-retention.test.ts`
+combines PASS/ISSUES assessments with native FAIL/NOT_RUN, checks complete tails
+beyond the UI preview, and proves raw/stderr/overflow paths cannot restore an
+assessment. `review-coordinator-retention.test.ts` exercises cancellation between
+dispatch and delivery, shutdown disposal and failed-cleanup slot ownership.
+SDK launcher/worker tests cover wrong identity, earlier/final messages and byte
+bounds; actual installed-SDK contracts remain separate from fabricated fixtures.

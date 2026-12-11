@@ -54,6 +54,15 @@ export interface Finding {
 	 * Lets the gate and downstream tooling prioritise findings by fix cost.
 	 */
 	effort?: number | null;
+	/** Model-authored explanatory claims only; none can erase blocking severity. */
+	trigger?: string;
+	executionPath?: string;
+	impact?: string;
+	introduction?: string;
+	counterevidence?: string;
+	verification?: string;
+	evidenceConfidence?: ReviewConfidence;
+	rootCause?: string;
 }
 
 export type TestExecutionStatus =

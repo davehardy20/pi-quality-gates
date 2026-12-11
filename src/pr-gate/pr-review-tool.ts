@@ -1,3 +1,4 @@
+import { buildReviewOutcome, type ReviewOutcome } from "./review-outcome.js";
 /**
  * Agent-callable `pr_review` custom tool.
  *
@@ -31,6 +32,7 @@ import type {
 
 /** Tool result details — compact structured kickoff state for the LLM/UI. */
 export interface PrReviewToolDetails {
+	outcome?: ReviewOutcome;
 	/** "started" | "already-passed" | "in-progress" | "blocked" | "disabled" */
 	status: string;
 	headSha: string;
@@ -164,6 +166,13 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 					],
 					details: {
 						status: "blocked",
+						outcome: buildReviewOutcome({
+							decisionSource: "PRE_DISPATCH_REFUSAL",
+							publishEligible: false,
+							reason: signal?.aborted
+								? "PRE_DISPATCH_ABORT"
+								: "PRE_DISPATCH_REFUSAL",
+						}),
 						headSha: "",
 						started: false,
 						gateEnabled: state.config.enabled,
@@ -202,6 +211,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 
 			const details: PrReviewToolDetails = {
 				status: result.status,
+				outcome: result.outcome,
 				headSha: result.headSha,
 				baseRef: result.baseRef,
 				started: result.started,

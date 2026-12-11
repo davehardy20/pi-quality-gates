@@ -806,3 +806,18 @@ Filename targeting remains conservative. This feature does not promise a broad
 Node suite for every source/helper change; reviewers must inspect relevant test
 coverage as the discovery guidance already requests. A generated file path or
 passing typecheck is not proof of complete semantic test coverage.
+
+## Parent outcome and assessment retention
+
+See [Read the separate parent outcome](agent-review-workflow.md#read-the-separate-parent-outcome)
+for the v1 status fields, cached-token origin rules, material-scope semantics and
+host-only proof-blocked terminal-assessment retention. The private producer facts
+are defined in `review-observations.ts`; `review-outcome.ts` is an observation
+builder, never a token sink. Dispatch remains the sole existing gate/stamp path.
+The coordinator owns cancellation cleanup through terminal delivery.
+
+Finding explanations may include trigger, execution path, impact, introduction,
+counterevidence, verification, evidence confidence and root cause. Old Markdown
+without them remains readable. These model-authored explanations never lower or
+erase parsed WARNING/CRITICAL severity. The shipped SDK prompt lists its actual
+four inspection and eight safe-validation tools and promises no extra tools.

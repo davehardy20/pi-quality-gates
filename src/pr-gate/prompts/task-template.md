@@ -1,6 +1,6 @@
 # PR Review — Task
 
-## Original Task
+## Review Task Context
 
 {{TASK}}
 
@@ -22,14 +22,21 @@
 
 ## Instructions
 
-1. Read each changed file listed above.
+1. Read the complete changed human-authored code and relevant surrounding
+   code in the filtered scope. Preserve unknown brief criteria and constraints.
 2. Follow the generated Test Execution Plan using its JSON tool arguments,
    including explicit `timeoutMs`. Keep per-file test calls separate, preserve
    Node loaders, retain whole-project typecheck, and lint only listed paths.
    Run additional relevant tests when changed behavior needs unchanged coverage.
-3. Work through all seven review domains defined in your system prompt.
-4. For each finding, cite the exact file path, line number, and code excerpt.
-5. Calibrate severity strictly per the definitions in your system prompt.
+3. Trace changed behavior across callers, consumers, configuration, state,
+   errors, cancellation and lifecycle. Use relevant risk lenses from the system
+   prompt, with additional depth where impact warrants it.
+4. Discover candidate defects, then challenge each against guards and
+   counterevidence. Establish trigger, reachable path, impact, introduction or
+   worsening, and verification. Cite the file, line and code; deduplicate root causes.
+5. Calibrate severity by impact, separate from evidence confidence. Keep
+   style/unrelated pre-existing issues advisory unless an explicit requirement
+   or material worsening makes them relevant. Every WARNING/CRITICAL blocks.
 6. Emit the `## Review Report` block and stop.
 
 ### Important

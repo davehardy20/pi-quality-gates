@@ -35,7 +35,7 @@
 		"lint": "biome check src test",
 		"test": "vitest run",
 		"test:watch": "vitest",
-		"test:sdk-compat": "node --test scripts/reviewer-sdk-auth-check.mjs scripts/reviewer-sdk-compat-check.mjs",
+		"test:sdk-compat": "npm run build && node --test scripts/reviewer-sdk-auth-check.mjs scripts/reviewer-sdk-compat-check.mjs",
 		"typecheck": "tsc --noEmit",
 		"mutation": "stryker run",
 		"audit": "npm audit --audit-level=high"

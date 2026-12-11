@@ -10,7 +10,12 @@ export const PENDING_REVIEW_CLEANUP: unique symbol = Symbol(
 export const VALIDATION_EVIDENCE: unique symbol = Symbol(
 	"required-validation-evidence",
 );
+/** Cleanup capability retained through coordinator delivery; never a report/path. */
+export const RETAINED_ASSESSMENT: unique symbol = Symbol(
+	"retained-assessment-cleanup",
+);
 export interface OwnedReviewState {
+	[RETAINED_ASSESSMENT]?: { discard(): Promise<void> };
 	[PENDING_REVIEW_CLEANUP]?: Promise<void>;
 	[VALIDATION_EVIDENCE]?: {
 		runId: string;

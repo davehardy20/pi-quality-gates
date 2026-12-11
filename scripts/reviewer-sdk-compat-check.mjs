@@ -1,6 +1,7 @@
 // Optional installed-SDK contract. Uses the real worker/SDK with fabricated
 // credentials, extensions and provider HTTP responses. No live model or PASS token.
 // Run with PI_REVIEWER_SDK_ROOT=/trusted/pi-coding-agent node --test this-file.mjs
+
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,6 +17,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { TERMINAL_ASSESSMENT } from "../dist/pr-gate/review-observations.js";
+import { buildReviewOutcome } from "../dist/pr-gate/review-outcome.js";
+import { spawnReviewer } from "../dist/pr-gate/reviewer.js";
+import { validationEvidence } from "../dist/pr-gate/validation-runtime.js";
 import {
 	createValidationManifest,
 	createValidationReceiptObserver,
@@ -117,7 +122,7 @@ for (const scenario of [
 			writeFileSync(
 				preload,
 				`
-			import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 			import { Socket } from "node:net";
 			// Every HTTP response is simulated; any real network connection fails.
 			Socket.prototype.connect = function () { throw Error("Network forbidden in SDK contract"); };
@@ -213,38 +218,70 @@ for (const scenario of [
 					)
 				: undefined;
 			packet.requiredValidation = manifest;
-			const result = await new Promise((resolve, reject) => {
-				const child = fork(worker, [], {
-					execArgv: ["--experimental-strip-types", "--import", preload],
-					cwd,
-					silent: true,
-					env: {
-						NODE_DISABLE_COMPILE_CACHE: "1",
-						JITI_FS_CACHE: "false",
-						TMPDIR: temporary,
-					},
-				});
-				let stdout = "";
-				let stderr = "";
-				const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
-				child.stdout.on("data", (data) => {
-					stdout += data;
-					if (stdout.length > 1_048_576) child.kill("SIGKILL");
-				});
-				child.stderr.on("data", (data) => {
-					stderr += data;
-					if (stderr.length > 1_048_576) child.kill("SIGKILL");
-				});
-				child.on("error", (error) => {
-					clearTimeout(timer);
-					reject(error);
-				});
-				child.on("close", (code) => {
-					clearTimeout(timer);
-					resolve({ code, stdout, stderr });
-				});
-				child.send(packet);
-			});
+			let result;
+			const supervised = await spawnReviewer(
+				packet.task,
+				packet.systemPrompt,
+				{ model: "openrouter/sdk-contract", timeoutMs: 30_000 },
+				cwd,
+				undefined,
+				undefined,
+				() => {
+					const child = fork(worker, [], {
+						execArgv: ["--experimental-strip-types", "--import", preload],
+						cwd,
+						silent: true,
+						env: {
+							NODE_DISABLE_COMPILE_CACHE: "1",
+							JITI_FS_CACHE: "false",
+							TMPDIR: temporary,
+						},
+					});
+					let stdout = "";
+					let stderr = "";
+					const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
+					child.stdout.on("data", (data) => {
+						stdout += data;
+						if (stdout.length > 1_048_576) child.kill("SIGKILL");
+					});
+					child.stderr.on("data", (data) => {
+						stderr += data;
+						if (stderr.length > 1_048_576) child.kill("SIGKILL");
+					});
+					child.on("error", (error) => {
+						clearTimeout(timer);
+						void error;
+					});
+					child.on("close", (code) => {
+						clearTimeout(timer);
+						result = { code, stdout, stderr };
+					});
+					child.send(packet);
+					return child;
+				},
+				root,
+				{
+					command: process.execPath,
+					args: [worker],
+					environment: {},
+					assistantOutputOnly: true,
+				},
+			);
+			assert.ok(result, "worker closure was not observed");
+			assert.equal(
+				result.code,
+				scenario.status && !scenario.kind ? 1 : 0,
+				result.stderr,
+			);
+			const candidate = supervised[TERMINAL_ASSESSMENT];
+			if (scenario.status) {
+				assert.equal(candidate, undefined);
+				assert.equal(supervised.report, null);
+			} else {
+				assert.equal(supervised.terminationConfirmed, true);
+				assert.equal(candidate?.text, report);
+				assert.equal(candidate?.report.status, "PASS");
+			}
 			assert.equal(
 				result.code,
 				scenario.status && !scenario.kind ? 1 : 0,
@@ -294,6 +331,22 @@ for (const scenario of [
 								? "FAIL"
 								: "PASS",
 					);
+				if (!scenario.status) {
+					const outcome = buildReviewOutcome({
+						runId: manifest.runId,
+						headSha: manifest.headSha,
+						expectedCount: manifest.calls.length,
+						assessment: candidate?.report,
+						result: {
+							...supervised,
+							...validationEvidence(manifest, reconciled.validation),
+						},
+						publishEligible: false,
+					});
+					assert.equal(outcome.reviewStatus, "PASS");
+					assert.equal(outcome.validationStatus, reconciled.validation.status);
+					assert.equal(outcome.publishEligible, false);
+				}
 			}
 			if (scenario.status) {
 				assert.ok(!result.stdout.includes("## Review Report"));

@@ -1,3 +1,8 @@
+import {
+	buildReviewOutcome,
+	cachedReviewOutcome,
+	type ReviewOutcome,
+} from "./review-outcome.js";
 /**
  * Shared PR-review coordinator — the single seam used by BOTH the human
  * `/pr-review` command and the agent-callable `pr_review` custom tool.
@@ -32,7 +37,10 @@ import {
 	type PrReviewDispatchResult,
 } from "./pr-review-dispatch.js";
 import { buildReviewBrief, ReviewBriefError } from "./review-brief.js";
-import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
+import {
+	PENDING_REVIEW_CLEANUP,
+	RETAINED_ASSESSMENT,
+} from "./validation-runtime.js";
 
 /**
  * Compact kickoff state returned synchronously by the coordinator. This is
@@ -44,6 +52,7 @@ import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
  * dispatch result + sidecar/report hygiene.
  */
 export interface ReviewKickoffResult {
+	outcome?: ReviewOutcome;
 	/** "started" | "already-passed" | "in-progress" | "blocked" | "disabled" */
 	status: ReviewKickoffStatus;
 	/** HEAD sha the kickoff concerns (best-effort; "" if unknown). */
@@ -198,14 +207,58 @@ export function createReviewCoordinator(
 			/* State survives terminal-delivery failure; no duplicate completion. */
 		}
 	}
-	function finish(
+	async function finish(
 		run: Run,
 		result?: PrReviewDispatchResult,
 		failed = false,
-	): void {
-		if (disposed || active !== run) return;
+	): Promise<void> {
+		const retained = result?.[RETAINED_ASSESSMENT];
+		if (disposed || active !== run) {
+			try {
+				await retained?.discard();
+			} catch {
+				/* Suppressed delivery cannot expose retained assessment. */
+			}
+			return;
+		}
 		const cancelled = run.controller.signal.aborted;
-		if (cancelled) run.state.tokens.invalidate(run.snapshot.headSha);
+		const outcome = cancelled
+			? buildReviewOutcome({
+					runId: run.snapshot.runId,
+					headSha: run.snapshot.headSha,
+					expectedCount:
+						result?.outcome?.validationStatus === "NOT_APPLICABLE"
+							? 0
+							: undefined,
+					cancelled: true,
+					publishEligible: false,
+				})
+			: (result?.outcome ??
+				buildReviewOutcome({
+					runId: run.snapshot.runId,
+					headSha: run.snapshot.headSha,
+					publishEligible: Boolean(result?.stamped && !result.blocked),
+					reason: "REVIEW_REFUSED",
+				}));
+		run.state.lastReviewOutcome = outcome;
+		if (cancelled) {
+			run.state.tokens.invalidate(run.snapshot.headSha);
+			if (retained) {
+				try {
+					await retained.discard();
+				} catch {
+					run.snapshot.phase = "cleanup-pending";
+					run.snapshot.lastActivity =
+						"assessment cleanup failed; owned resources retained";
+					setStatus(
+						run,
+						"PR review: assessment cleanup failed; resources retained",
+					);
+					await new Promise<void>(() => {});
+				}
+				if (disposed || active !== run) return;
+			}
+		}
 		const phase = cancelled ? "cancelled" : failed ? "failed" : "completed";
 		run.snapshot = {
 			...snapshot(run),
@@ -261,6 +314,7 @@ export function createReviewCoordinator(
 					enabled: run.state.config.enabled,
 					tokenCount: run.state.tokens.size,
 					runtimeReceipt: cancelled ? null : (result?.runtimeReceipt ?? null),
+					outcome,
 					...(failed ? { error: "Review dispatch failed." } : {}),
 				},
 			},
@@ -324,12 +378,20 @@ export function createReviewCoordinator(
 				gateEnabled: state.config.enabled,
 				tokenCount: state.tokens.size,
 			};
-			const blocked = (message: string): ReviewKickoffResult => ({
-				...base,
-				status: "blocked",
-				message,
-				started: false,
-			});
+			const noDispatchOutcome = () =>
+				buildReviewOutcome({
+					headSha: base.headSha,
+					decisionSource: "PRE_DISPATCH_REFUSAL",
+					publishEligible: false,
+					reason: input.signal?.aborted
+						? "PRE_DISPATCH_ABORT"
+						: "PRE_DISPATCH_REFUSAL",
+				});
+			const blocked = (message: string): ReviewKickoffResult => {
+				const outcome = noDispatchOutcome();
+				state.lastReviewOutcome = outcome;
+				return { ...base, status: "blocked", message, started: false, outcome };
+			};
 			// Check before HEAD/admission/checkout/auth; background lifetime is explicit.
 			if (input.signal?.aborted)
 				return blocked(
@@ -354,6 +416,7 @@ export function createReviewCoordinator(
 						headSha: active.snapshot.headSha,
 						baseRef: active.snapshot.baseRef ?? undefined,
 						status: "in-progress",
+						outcome: noDispatchOutcome(),
 						message:
 							"PR review is already running or cancelling. Wait for cleanup before starting another.",
 						started: false,
@@ -364,6 +427,7 @@ export function createReviewCoordinator(
 					return {
 						...base,
 						status: "disabled",
+						outcome: noDispatchOutcome(),
 						message:
 							"PR gate is disabled. Reviews are not required; publication is not gated.",
 						started: false,
@@ -380,6 +444,7 @@ export function createReviewCoordinator(
 					return {
 						...base,
 						status: "already-passed",
+						outcome: cachedReviewOutcome(state, headSha),
 						message: `HEAD ${headSha} already has a PASS token. Push/pr_create will be allowed.`,
 						started: false,
 					};
@@ -468,9 +533,9 @@ export function createReviewCoordinator(
 								return new Promise<void>(() => {});
 							});
 						}
-						finish(run, result);
+						await finish(run, result);
 					} catch {
-						finish(run, undefined, true);
+						await finish(run, undefined, true);
 					}
 				})();
 				return {

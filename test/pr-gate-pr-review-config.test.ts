@@ -7,6 +7,7 @@ import {
 	PR_REVIEWER_TOOLS,
 	resolveReviewerModelConfig,
 } from "../src/pr-gate/pr-review-config.js";
+import { CLOSED_REVIEWER_SAFE_TOOLS } from "../src/pr-gate/reviewer-closed-session.js";
 
 describe("PR reviewer config", () => {
 	it("does not grant any forbidden tool", () => {
@@ -104,6 +105,25 @@ describe("PR reviewer config", () => {
 
 	it("passes the policy assertion", () => {
 		expect(() => assertPrReviewerToolPolicy()).not.toThrow();
+	});
+
+	it("describes exactly the closed SDK tools and staged evidence review", () => {
+		const prompt = readFileSync(
+			new URL("../src/pr-gate/prompts/system.md", import.meta.url),
+			"utf8",
+		);
+		const tools = prompt.split("## Tools")[1].split("## Review Method")[0];
+		const names = new Set(
+			[...tools.matchAll(/`([^`]+)`/g)].map((match) => match[1]),
+		);
+		expect([...names].sort()).toEqual(
+			["read", "grep", "find", "ls", ...CLOSED_REVIEWER_SAFE_TOOLS].sort(),
+		);
+		expect(prompt).toContain("Discover candidates, then challenge them");
+		expect(prompt).toContain("counterevidence");
+		expect(prompt).toContain("introduced or materially worsened");
+		expect(prompt).toContain("one finding per root cause");
+		expect(prompt).toContain("every reported WARNING");
 	});
 
 	it("directs Pi documentation research through the native read tool", () => {

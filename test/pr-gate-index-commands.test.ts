@@ -116,6 +116,9 @@ describe("pr-gate command registration", () => {
 		await commands
 			.get("pr-review-brief")
 			?.handler('{"version":2,"task":"secret"}', createMockContext());
+		await commands
+			.get("pr-review-brief")
+			?.handler("x".repeat(16 * 1024 + 1), createMockContext());
 		expect(pi.appendEntry).toHaveBeenCalledTimes(2);
 		expect(messages.at(-1)?.content).toContain("refused");
 		expect(dispatch).not.toHaveBeenCalled();

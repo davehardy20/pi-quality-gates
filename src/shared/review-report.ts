@@ -203,6 +203,7 @@ function parseFindings(reportText: string): Finding[] {
 			evidence: extractField(blockText, "Evidence") || "",
 			suggestion: extractField(blockText, "Suggestion") || "",
 			...parseEffortField(extractField(blockText, "Effort")),
+			...parseFindingExplanation(blockText),
 		});
 	}
 
@@ -224,6 +225,26 @@ function parseFindings(reportText: string): Finding[] {
  * absent, `{ effort: null }` for not-applicable or unparseable values, and
  * `{ effort: minutes }` for a non-negative numeric estimate.
  */
+function parseFindingExplanation(block: string): Partial<Finding> {
+	const fields = {
+		trigger: "Trigger",
+		executionPath: "Execution path",
+		impact: "Impact",
+		introduction: "Introduction",
+		counterevidence: "Counterevidence",
+		verification: "Verification",
+		rootCause: "Root cause",
+	} as const;
+	const result: Partial<Finding> = {};
+	for (const [key, label] of Object.entries(fields)) {
+		const value = extractField(block, label);
+		if (value) (result as Record<string, unknown>)[key] = value;
+	}
+	const confidence = extractField(block, "Evidence confidence").toUpperCase();
+	if (isReviewConfidence(confidence)) result.evidenceConfidence = confidence;
+	return result;
+}
+
 function parseEffortField(raw: string): { effort?: number | null } {
 	if (!raw) return {};
 	const normalized = raw.trim();
