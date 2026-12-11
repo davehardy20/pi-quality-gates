@@ -218,8 +218,8 @@ captured commit rather than the live worktree:
   cwds are remapped with a containment check against the source repository.
 - After the attempt, `assertUnchanged()` re-verifies tracked-link containment,
   the exact HEAD sha and a clean `git diff --no-ext-diff --no-textconv HEAD`.
-- Unconfirmed reviewer termination (PID present, termination not confirmed)
-  nulls the report, retains the checkout and never establishes PASS. Cleanup
+- Unconfirmed reviewer termination (including an explicit unconfirmed result without a PID)
+  nulls the report, retains the checkout and active cleanup slot until actual close, and never establishes PASS. Cleanup
   failure also retains the directory and blocks PASS. Git operations are
   deadline-guarded with timeouts.
 - This isolates the review from live-checkout edits made while the reviewer
@@ -231,7 +231,13 @@ captured commit rather than the live worktree:
   Parent-selected auth goes to the reviewer over explicit private IPC,
   as described under [Reviewer engine](#reviewer-engine).
 
+Required validation is machine-owned: structured planner calls become a captured
+manifest, and supervised native results must reconcile before dispatch may
+stamp. Markdown remains readable but cannot authorize required calls. See
+[required-validation proof v1](required-validation-proof.md).
+
 **Orchestrator bridge dispatch** (`PI_PR_REVIEW_BRIDGE=orchestrator`):
+- Nonempty plans use an owned captured checkout and require the owner adapter's `required-validation-v1` callback capability, exact closed tool wrapping and confirmed lifecycle/disposal. Missing capability refuses NOT_RUN before registration/follow-up. Older adapters remain usable for empty plans only.
 - Creates a unique `PR_REVIEW_REQUEST_ID`.
 - Sends a bounded parent follow-up containing request/head/base metadata, a capped task/test-plan summary, and at most 32 capped file paths.
 - Deliberately excludes the full diff; the verifier child inspects `baseRef..HEAD` directly.
@@ -240,7 +246,7 @@ captured commit rather than the live worktree:
 - Bounds result capture at 262,144 characters and fails closed on overflow.
 - Fails closed if `orchestrate` is unavailable, the request times out, or the session shuts down. Shutdown clears pending timers/correlation state.
 
-The launcher captures worker/session/provider-observer source at extension registration, resolves
+The launcher captures worker/session/provider-observer/validation-contract source at extension registration, resolves
 only the selected builtin HTTPS provider through the actual caller context, and
 sends its resolved credential over private IPC, not argv, environment or files.
 OAuth-only providers use a credential-free SDK config overlay and an in-memory

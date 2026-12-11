@@ -1,4 +1,4 @@
-// Private, inert foundation. No production caller or token authority.
+// Private validation contract. Supervisors own lifecycle and authorization.
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -217,7 +217,12 @@ export function createValidationManifest(
 		requests.length > VALIDATION_PROOF_LIMITS.calls
 	)
 		return refusal();
-	const checkoutRoot = realpathSync(text(identity.checkoutRoot, 4096));
+	let checkoutRoot: string;
+	try {
+		checkoutRoot = realpathSync(text(identity.checkoutRoot, 4096));
+	} catch {
+		return refusal();
+	}
 	if (!isAbsolute(checkoutRoot) || !statSync(checkoutRoot).isDirectory())
 		return refusal();
 	const seen = new Set<string>();

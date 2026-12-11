@@ -23,6 +23,10 @@ import {
 	reviewerModelIdentifier,
 } from "../shared/reviewer-model-policy.js";
 import {
+	createValidationManifest,
+	createValidationReceiptObserver,
+} from "./required-validation.js";
+import {
 	createBoundedLineProcessor,
 	type ReviewerAttemptInput,
 	type SdkObservedStartupIdentity,
@@ -33,6 +37,10 @@ import {
 	isRetryableProviderFailureKind,
 	type RetryableProviderFailureKind,
 } from "./reviewer-provider-failure.js";
+import {
+	PENDING_REVIEW_CLEANUP,
+	validationEvidence,
+} from "./validation-runtime.js";
 
 const entries = {
 	auth: "dist/core/auth-storage.js",
@@ -137,10 +145,15 @@ export function createSdkReviewerLauncher(
 				worker: ReturnType<typeof snapshot>;
 				session: ReturnType<typeof snapshot>;
 				providerFailure: ReturnType<typeof snapshot>;
+				validation: ReturnType<typeof snapshot>;
 		  }
 		| undefined;
 	try {
 		bootstrap = {
+			validation: snapshot(
+				join(packageRoot, "src/pr-gate/required-validation.ts"),
+				true,
+			),
 			worker: snapshot(
 				join(packageRoot, "src/pr-gate/reviewer-sdk-worker.mjs"),
 				true,
@@ -185,12 +198,30 @@ export function createSdkReviewerLauncher(
 			let completed = false;
 			let retryableFailure: RetryableProviderFailureKind | undefined;
 			let assistantOutputObserved = false;
+			let actualClose!: () => void;
+			const eventualClose = new Promise<void>((done) => {
+				actualClose = done;
+			});
 			const guard = () => {
 				if (fault || signal?.aborted || deadline.remainingMs() <= 0) fail();
 			};
 			try {
 				guard();
 				if (!bootstrap || realpathSync(cwd) !== cwd || cwd !== attempt.cwd)
+					fail();
+				const manifest =
+					attempt.requiredValidation &&
+					createValidationManifest(
+						attempt.requiredValidation,
+						attempt.requiredValidation.calls.map((call) => call.request),
+					);
+				if (
+					(attempt.requiredValidationRequests?.length && !manifest) ||
+					(manifest &&
+						(JSON.stringify(manifest) !==
+							JSON.stringify(attempt.requiredValidation) ||
+							manifest.checkoutRoot !== cwd))
+				)
 					fail();
 				const sdkRoot = realpathSync(
 					(deps.resolveSdkRoot ?? sdkRootFromParent)(),
@@ -374,6 +405,11 @@ export function createSdkReviewerLauncher(
 					bootstrap.providerFailure.bytes,
 					{ flag: "wx", mode: 0o400 },
 				);
+				await writeFile(
+					join(boot, "required-validation.ts"),
+					bootstrap.validation.bytes,
+					{ flag: "wx", mode: 0o400 },
+				);
 				const packet = {
 					version: 1,
 					mode: "review" as const,
@@ -396,6 +432,7 @@ export function createSdkReviewerLauncher(
 					task,
 					systemPrompt,
 					requiredVitestCalls: attempt.requiredVitestCalls,
+					requiredValidation: manifest,
 				};
 				if (Buffer.byteLength(JSON.stringify(packet)) > 2_097_152) fail();
 				const environment: Record<string, string> = {
@@ -414,9 +451,13 @@ export function createSdkReviewerLauncher(
 					const value = process.env[name];
 					if (value !== undefined) environment[name] = value;
 				}
+				const proofObserver =
+					manifest &&
+					createValidationReceiptObserver(manifest, packet.correlationId);
 				const observer = createBoundedLineProcessor(1_048_576, (line) => {
 					try {
 						const event: unknown = JSON.parse(line);
+						proofObserver?.observe(event, Boolean(identity));
 						if (
 							record(event) &&
 							event.type === "message_end" &&
@@ -505,9 +546,11 @@ export function createSdkReviewerLauncher(
 					});
 					process.once("close", (code, closedSignal) => {
 						confirmedClose = true;
+						actualClose();
 						exitCode = code;
 						exitSignal = closedSignal;
 						observer.flush();
+						proofObserver?.close();
 					});
 					process.stdout?.on("data", (chunk: Buffer) =>
 						observer.append(chunk.toString()),
@@ -566,6 +609,15 @@ export function createSdkReviewerLauncher(
 				)
 					return {
 						...result,
+						...(!confirmedClose
+							? {
+									[PENDING_REVIEW_CLEANUP]: (
+										result[PENDING_REVIEW_CLEANUP] ?? eventualClose
+									).then(async () => {
+										if (root) await rm(root, { recursive: true, force: true });
+									}),
+								}
+							: {}),
 						report: null,
 						stderr:
 							result.stderr ||
@@ -574,6 +626,15 @@ export function createSdkReviewerLauncher(
 						startupIdentity: identity,
 						retryableProviderFailure: undefined,
 					};
+				const observed = proofObserver?.finish({
+					terminationConfirmed: confirmedClose,
+					exitCode,
+					exitSignal,
+					aborted: Boolean(signal?.aborted),
+					timedOut: result.timedOut,
+					outputOverflowed: Boolean(result.outputOverflowed),
+					remainingMs: deadline.remainingMs(),
+				});
 				if (retryableFailure) {
 					const accepted = result.report === null && !assistantOutputObserved;
 					completed = accepted;
@@ -587,7 +648,17 @@ export function createSdkReviewerLauncher(
 					};
 				}
 				completed = result.report !== null;
-				return { ...result, startupIdentity: identity };
+				return {
+					...result,
+					report:
+						manifest?.calls.length && observed?.validation?.status !== "PASS"
+							? null
+							: result.report,
+					startupIdentity: identity,
+					...(manifest && observed?.validation
+						? validationEvidence(manifest, observed.validation)
+						: {}),
+				};
 			} catch {
 				fault = true;
 				if (child && !confirmedClose) {
@@ -605,6 +676,13 @@ export function createSdkReviewerLauncher(
 					stderr: `Closed SDK reviewer refused (${phase}).`,
 					command: "[closed SDK reviewer; payload omitted]",
 					sidecarPath: root,
+					...(child && !confirmedClose
+						? {
+								[PENDING_REVIEW_CLEANUP]: eventualClose.then(async () => {
+									if (root) await rm(root, { recursive: true, force: true });
+								}),
+							}
+						: {}),
 					...(child
 						? { terminationConfirmed: confirmedClose, pid: child.pid }
 						: {}),

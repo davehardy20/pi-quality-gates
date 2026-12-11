@@ -9,13 +9,21 @@ import {
 	isEligibleReviewerModel,
 	type ReviewerModelPolicy,
 } from "../shared/reviewer-model-policy.js";
+import {
+	type ConfirmedOrchestratorRegistration,
+	closeOrchestratorRegistration,
+	createOrchestratorValidation,
+	type OrchestratorValidationAttempt,
+} from "./orchestrator-validation.js";
 import type { PassTokenStore } from "./pass-token-store.js";
 import { getPassBlockingTestExecutionReason } from "./pr-review-dispatch.js";
+import type { ValidationManifest } from "./required-validation.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
 import {
 	createBoundedTextCapture,
 	reviewDeadlineExceeded,
 } from "./reviewer.js";
+import { VALIDATION_EVIDENCE } from "./validation-runtime.js";
 
 interface TextContentLike {
 	type?: string;
@@ -41,6 +49,7 @@ interface PendingReview {
 }
 
 interface KnownReview {
+	validation?: ReturnType<typeof createOrchestratorValidation>;
 	modelPolicy?: ReviewerModelPolicy;
 	modelVerified?: boolean;
 	headSha: string;
@@ -89,6 +98,7 @@ export interface OrchestratorReviewerDiagnostic {
 
 export interface OrchestratorReviewDeadlineAdapter {
 	readonly protocol: "review-deadline-v1";
+	readonly validationProtocol?: "required-validation-v1";
 	/** Trusted runtime binds selection and every retry to the candidate policy. */
 	readonly modelSelectionProtocol?: "reviewer-model-selection-v1";
 	/** Trusted runtime must register request ownership before any dispatch.
@@ -103,7 +113,12 @@ export interface OrchestratorReviewDeadlineAdapter {
 		signal: AbortSignal;
 		modelPolicy?: ReviewerModelPolicy;
 		beforeAttempt: (actualModel?: string) => number;
-	}): { cancel: () => void; dispose: () => void };
+		requiredValidation?: ValidationManifest;
+		beginValidationAttempt?: () => OrchestratorValidationAttempt;
+	}): {
+		cancel: () => void;
+		dispose: () => void;
+	} & Partial<ConfirmedOrchestratorRegistration>;
 }
 
 export interface OrchestratorReviewerExecutionOptions {
@@ -474,7 +489,10 @@ export function createOrchestratorReviewerExecution(
 			async runAttempt(input): Promise<ReviewerResult> {
 				// The external verifier has no trusted selected-config receipt port.
 				// Do not silently rely on prose or discard the parent's obligations.
-				if (input.requiredVitestCalls?.length)
+				if (
+					input.requiredVitestCalls?.length &&
+					!input.requiredValidation?.calls.length
+				)
 					return unavailableResult(
 						"Required selected-config Vitest validation is NOT_RUN: this bridge cannot verify config capability/completion. Use the host bridge.",
 					);
@@ -514,6 +532,17 @@ export function createOrchestratorReviewerExecution(
 				}
 
 				const adapter = options.deadlineAdapter;
+				const manifest = input.requiredValidation;
+				if (
+					(input.requiredValidationRequests?.length ||
+						manifest?.calls.length) &&
+					(!manifest ||
+						adapter?.validationProtocol !== "required-validation-v1")
+				)
+					return refuse(
+						"Required machine-owned validation is NOT_RUN: trusted required-validation-v1 adapter unavailable. Use the host bridge.",
+						input.headSha,
+					);
 				if (adapter?.protocol !== "review-deadline-v1") {
 					return refuse(
 						"PR review refused: trusted execution deadline/cancellation adapter unavailable. Use the host bridge; no orchestrator reviewer was dispatched.",
@@ -556,6 +585,9 @@ export function createOrchestratorReviewerExecution(
 				if (deadline.remainingMs() <= 0)
 					return reviewDeadlineExceeded(deadline);
 				const known: KnownReview = {
+					validation: manifest?.calls.length
+						? createOrchestratorValidation(manifest)
+						: undefined,
 					modelPolicy: input.config.reviewerModelPolicy,
 					headSha,
 					requiredTestCommandCount: input.requiredTestCommandCount,
@@ -564,9 +596,9 @@ export function createOrchestratorReviewerExecution(
 					signal: input.signal,
 				};
 				const controller = new AbortController();
-				let registration: ReturnType<
-					OrchestratorReviewDeadlineAdapter["register"]
-				>;
+				let registration:
+					| ReturnType<OrchestratorReviewDeadlineAdapter["register"]>
+					| undefined;
 				try {
 					registration = adapter.register({
 						requestId,
@@ -574,6 +606,8 @@ export function createOrchestratorReviewerExecution(
 						deadline,
 						signal: controller.signal,
 						modelPolicy: input.config.reviewerModelPolicy,
+						requiredValidation: manifest,
+						beginValidationAttempt: known.validation?.beginValidationAttempt,
 						beforeAttempt: (actualModel) => {
 							if (known.modelPolicy) {
 								if (!isEligibleReviewerModel(actualModel, known.modelPolicy)) {
@@ -590,47 +624,102 @@ export function createOrchestratorReviewerExecution(
 								throw new Error(
 									"Orchestrator review deadline exhausted/cancelled.",
 								);
+							known.validation?.beforeAttempt();
 							return remaining;
 						},
 					});
 					if (
 						typeof registration.cancel !== "function" ||
-						typeof registration.dispose !== "function"
+						typeof registration.dispose !== "function" ||
+						(known.validation &&
+							(typeof registration.forceTerminate !== "function" ||
+								typeof registration.waitForTermination !== "function"))
 					)
 						throw new Error("Unsupported adapter.");
 					if (deadline.remainingMs() <= 0 || input.signal?.aborted) {
 						controller.abort();
-						try {
-							registration.cancel();
-						} finally {
-							registration.dispose();
+						const cleanup = known.validation
+							? await closeOrchestratorRegistration(
+									registration as ConfirmedOrchestratorRegistration,
+								)
+							: undefined;
+						if (!known.validation) {
+							try {
+								registration.cancel();
+							} finally {
+								registration.dispose();
+							}
 						}
-						return deadline.remainingMs() <= 0
-							? reviewDeadlineExceeded(deadline)
-							: unavailableResult("PR review cancelled before dispatch.");
+						return {
+							...(deadline.remainingMs() <= 0
+								? reviewDeadlineExceeded(deadline)
+								: unavailableResult("PR review cancelled before dispatch.")),
+							...cleanup,
+						};
 					}
 				} catch {
 					controller.abort();
-					return refuse(
-						"PR review refused: invalid trusted deadline adapter; no dispatch.",
-						headSha,
-						requestId,
-					);
+					const cleanup =
+						known.validation && registration
+							? await closeOrchestratorRegistration(
+									registration as ConfirmedOrchestratorRegistration,
+								)
+							: undefined;
+					return {
+						...refuse(
+							"PR review refused: invalid trusted deadline adapter; no dispatch.",
+							headSha,
+							requestId,
+						),
+						...cleanup,
+					};
 				}
 				known.signal = controller.signal;
 				knownRequestHeads.set(requestId, known);
 
-				return new Promise<ReviewerResult>((resolve) => {
+				return new Promise<ReviewerResult>((deliver) => {
+					let settling = false;
+					const resolve = (result: ReviewerResult) => {
+						if (settling) return;
+						settling = true;
+						if (!known.validation) {
+							deliver(result);
+							return;
+						}
+						void closeOrchestratorRegistration(
+							registration as ConfirmedOrchestratorRegistration,
+						).then((cleanup) => {
+							const evidence = known.validation?.evidence();
+							deliver({
+								...result,
+								...evidence,
+								...cleanup,
+								report:
+									cleanup.terminationConfirmed &&
+									result.exitCode === 0 &&
+									!result.timedOut &&
+									evidence?.[VALIDATION_EVIDENCE]?.validation.status === "PASS"
+										? result.report
+										: null,
+								...(!evidence
+									? {
+											stderr:
+												"Required orchestrator validation proof is missing or incomplete (NOT_RUN).",
+										}
+									: {}),
+							});
+						});
+					};
 					const cleanup = () => {
 						controller.abort();
 						let ok = true;
 						try {
-							registration.cancel();
+							if (!known.validation) registration.cancel();
 						} catch {
 							ok = false;
 						}
 						try {
-							registration.dispose();
+							if (!known.validation) registration.dispose();
 						} catch {
 							ok = false;
 						}

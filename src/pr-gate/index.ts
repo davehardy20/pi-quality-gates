@@ -267,7 +267,9 @@ export default function prGateExtension(
 		});
 	}
 	const reviewerExecution: ReviewerExecution = orchestratorReviewer
-		? orchestratorReviewer.reviewerExecution
+		? createImmutableReviewerExecution(orchestratorReviewer.reviewerExecution, {
+				requiredOnly: true,
+			})
 		: createImmutableReviewerExecution(
 				(deps.createReviewerExecution ?? createReviewerExecution)({
 					getPromptsDir,

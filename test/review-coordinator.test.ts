@@ -9,6 +9,7 @@ import {
 	createReviewCoordinator,
 	type ReviewKickoffResult,
 } from "../src/pr-gate/review-coordinator.js";
+import { PENDING_REVIEW_CLEANUP } from "../src/pr-gate/validation-runtime.js";
 
 interface SentMessage {
 	customType?: string;
@@ -494,5 +495,52 @@ describe("createReviewCoordinator (shared by /pr-review and pr_review)", () => {
 			message: "aborted",
 		});
 		await new Promise((r) => setTimeout(r, 0));
+	});
+});
+
+describe("retained cleanup failure diagnostics", () => {
+	it("shows a fixed passive diagnostic without leaking rejection data or releasing the slot", async () => {
+		let reject!: (error: Error) => void;
+		const held = new Promise<void>((_resolve, fail) => {
+			reject = fail;
+		});
+		const f = createCoordinator({
+			dispatch: async () => ({
+				report: null,
+				stamped: false,
+				escalated: false,
+				blocked: true,
+				message: "held",
+				[PENDING_REVIEW_CLEANUP]: held,
+			}),
+		});
+		const ctx = createContext({ hasUI: true });
+		expect(
+			f.coordinator.startReview({ ctx, state: f.state, origin: "tool" }).status,
+		).toBe("started");
+		await vi.waitFor(() =>
+			expect(f.coordinator.getStatus().active?.phase).toBe("cleanup-pending"),
+		);
+		reject(Error("PRIVATE_ADAPTER_DIAGNOSTIC_do_not_expose"));
+		await vi.waitFor(() =>
+			expect(f.coordinator.getStatus().active?.lastActivity).toBe(
+				"cleanup failed; owned resources retained",
+			),
+		);
+		expect(f.coordinator.isInProgress()).toBe(true);
+		expect(f.state.tokens.size).toBe(0);
+		expect(
+			f.coordinator.startReview({ ctx, state: f.state, origin: "command" })
+				.status,
+		).toBe("in-progress");
+		expect(
+			JSON.stringify(f.coordinator.getStatus()) +
+				JSON.stringify(f.pi.sendMessage.mock.calls),
+		).not.toContain("PRIVATE_ADAPTER_DIAGNOSTIC");
+		expect(ctx.ui.setStatus).toHaveBeenCalledWith(
+			"pr-review",
+			"PR review: cleanup failed; resources retained",
+		);
+		f.coordinator.dispose();
 	});
 });

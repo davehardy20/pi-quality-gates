@@ -57,7 +57,12 @@ function report(status: string) {
 	);
 }
 
-async function dispatch(cwd: string, status: string, truncated = false) {
+async function dispatch(
+	cwd: string,
+	status: string,
+	truncated = false,
+	nativeProof = true,
+) {
 	const parsed = report(status);
 	if (!parsed) throw new Error("Invalid fixture report");
 	const state = createPrGateState();
@@ -87,7 +92,9 @@ async function dispatch(cwd: string, status: string, truncated = false) {
 			truncated: false,
 			omittedLines: 0,
 		}),
-		reviewerExecution: createFixtureReviewerExecution(runAttempt),
+		reviewerExecution: createFixtureReviewerExecution(runAttempt, {
+			validationCompleted: nativeProof,
+		}),
 	});
 	const result = await reviewer.dispatch({
 		ctx: createDispatchContext(cwd),
@@ -200,6 +207,18 @@ describe("zero-call review validation", () => {
 		});
 	}
 
+	it("denies a written PASS and bridge zero-count without native proof", async () => {
+		const { result, state } = await dispatch(
+			fixture(true),
+			"PASS",
+			false,
+			false,
+		);
+		expect(result.stamped).toBe(false);
+		expect(state.tokens.size).toBe(0);
+		expect(result.blocked).toBe(true);
+		expect(result.message).toContain("NOT_RUN");
+	});
 	it("still accepts completed required validation", async () => {
 		const { result } = await dispatch(fixture(true), "PASS");
 		expect(result.stamped).toBe(true);

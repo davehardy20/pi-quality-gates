@@ -261,19 +261,14 @@ phase evidence. It does not install dependencies, call a model or publish.
 This optional integration supplements the deterministic planner tests; run it
 again against merged source for acceptance.
 
-### Inactive required-validation contracts
+### Required-validation contracts
 
-`npx vitest run test/required-validation.test.ts` exercises the private inert
-manifest, collector, reconciliation and supervisor-observer contracts. It uses
-fabricated trusted tool ports, without an SDK, credentials, provider or command
-execution. There are no production callers or PASS-token effects yet. See
-[the inactive proof foundation](required-validation-proof.md) for its trust
-boundary, bounds and the separate activation requirements.
-
-### Inactive orchestrator validation callbacks
-
-`npx vitest run test/orchestrator-validation-contract.test.ts` exercises the
-private callback/epoch and bounded teardown helpers with inert owner ports.
-They have no production callers in this prerequisite; this does not complete
-required-validation delivery or claim external-runtime compatibility. See
-[the private contract](orchestrator-validation-contract.md).
+`npx vitest run test/required-validation.test.ts test/orchestrator-validation.test.ts`
+exercises manifest, collector, reconciliation, callback and lifecycle contracts
+with fabricated trusted tool ports. Worker IPC, dispatch and owned-checkout tests
+cover enforcement at their respective boundaries, including a prose-only PASS,
+missing/wrong/duplicate receipts and unconfirmed termination. The optional SDK
+compatibility script checks receipt ordering, a missing required call, failed
+Node phases and no-tool retry against the actual selected SDK. See
+[required validation proof](required-validation-proof.md) for the trust boundary
+and bounds. Inert adapter tests do not prove an external runtime implements v1.

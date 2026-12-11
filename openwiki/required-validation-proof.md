@@ -1,9 +1,11 @@
-# Required validation proof foundation (inactive)
+# Required validation proof v1
 
-`src/pr-gate/required-validation.ts` is a private foundation for required-runner
-evidence. It currently has **no production callers**. It changes no bridge,
-report, PASS token, tool policy or default behavior. Its tests use inert trusted
-tool ports, not an SDK, provider or real validation process.
+`src/pr-gate/required-validation.ts` implements the private required-runner
+contract. Production dispatch builds structured calls directly from the planner.
+The immutable wrapper remaps them into an owned checkout and creates the manifest
+before the SDK launcher accesses credentials. The coordinator supplies the run
+UUID; only explicitly injected standalone dispatch may generate its own.
+A Markdown Test execution PASS cannot replace this machine-owned evidence.
 
 The parent constructs a version-1 manifest from structured required API calls,
 bound to a run UUID, full commit SHA and canonical captured checkout root.
@@ -30,16 +32,31 @@ the receipt. Node prebuild requires successful native build and test phases.
 Limits are 2,048 required calls, 512 KiB manifest, 4,096 attempts, 512 extras and
 1,000,000 UTF-8 receipt bytes. Exhaustion refuses proof without truncation.
 
-Reconciliation alone grants no authority. An inert supervisor observer also
-checks event ordering and process-close facts, with failed ordering latched even
-if later events look valid. It requires an independently validated startup
-identity, receipt before terminal answer and clean close under the deadline.
-Provider-retry classification remains a separate supervisor check; retry and
-receipt cannot mix. Activation must install these components, emit the receipt
-after awaited disposal, and verify captured-checkout integrity and cleanup.
-Unsupported orchestrator adapters must fail closed for
-nonempty plans. Empty-plan applicability is derived by the parent. These
-production integrations remain a separate required change; this foundation
-does not complete the validation-proof feature.
+Reconciliation alone grants no authority. The SDK supervisor checks receipt
+ordering and process-close facts, with failed ordering latched even if later
+events look valid. The worker emits exactly one receipt after awaited disposal
+and before the terminal answer. The parent requires independently validated
+startup identity and clean close under the deadline. Provider retry and receipt
+cannot mix; any admitted tool invocation forbids provider fallback. Each retry
+has a fresh correlation ID and shares the coordinator run and overall deadline.
 
-Run the inert contracts with `npx vitest run test/required-validation.test.ts`.
+For a nonempty plan the orchestrator adapter must advertise
+`validationProtocol: "required-validation-v1"` before registration or dispatch.
+Its owner callbacks bind each attempt to the captured manifest, wrap exactly the
+twelve admitted tools and attest trusted completion/lifecycle facts. These are
+adapter observations, not SDK stdout observations. Only a clean no-tool typed
+provider failure permits another attempt. Missing capability is NOT_RUN; this
+contract does not claim compatibility with older external orchestrator runtimes.
+An empty plan needs no new receipt callback; the parent derives applicability.
+
+Both bridges still require captured integrity, cleanup and the final dispatch
+checks before authorization. Cancellation uses bounded TERM and KILL grace. An
+unconfirmed child, even without a PID, retains its checkout and a private cleanup
+lifetime. The coordinator shows cleanup pending and refuses a successor until
+actual close and disposal/checkout cleanup settle. Abort does not remove the
+eventual-close notifier. Session shutdown drops authority and suppresses delivery.
+A late close can release resources, never authorize the failed review.
+
+Run inert contracts with `npx vitest run test/required-validation.test.ts test/orchestrator-validation.test.ts`. SDK worker tests exercise private IPC;
+the optional installed-SDK contract checks actual supported SDKs with fabricated
+keys/tools and simulated HTTP. None of those inert checks measures review quality.
