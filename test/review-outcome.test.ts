@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { createPrGateState } from "../src/pr-gate/index.js";
-import { CAPTURED_MATERIAL } from "../src/pr-gate/review-observations.js";
+import {
+	createPassTokenStore,
+	type PassToken,
+} from "../src/pr-gate/pass-token-store.js";
+import {
+	CAPTURED_MATERIAL,
+	type ReviewObservations,
+} from "../src/pr-gate/review-observations.js";
 import {
 	buildReviewOutcome,
 	cachedReviewOutcome,
 	OUTCOMES_BY_TOKEN,
 	type OutcomeFacts,
+	type ReviewOutcome,
 } from "../src/pr-gate/review-outcome.js";
 import type { ReviewerResult } from "../src/pr-gate/reviewer.js";
 import { VALIDATION_EVIDENCE } from "../src/pr-gate/validation-runtime.js";
@@ -17,9 +24,16 @@ function present<T>(value: T | null | undefined): T {
 	return value;
 }
 
+// Explicit data-only fixture; integrated dispatch tests cover production state wiring.
+function fixtureState() {
+	return {
+		tokens: createPassTokenStore(),
+		[OUTCOMES_BY_TOKEN]: new WeakMap<PassToken, ReviewOutcome>(),
+	};
+}
 const head = "a".repeat(40);
 const runId = "11111111-1111-4111-8111-111111111111";
-function result(status = "PASS"): ReviewerResult {
+function result(status = "PASS"): ReviewerResult & ReviewObservations {
 	return {
 		report: null,
 		rawOutput: "",
@@ -95,6 +109,12 @@ describe("parent-owned review outcome v1", () => {
 			const assessment = report(
 				`#### [${severity}] Reachable defect\n- **File:** a.ts:1\n- **Category:** security\n- **Issue:** Broken guard\n- **Verification:** unverified\n- **Introduction:** pre-existing\n- **Evidence confidence:** LOW`,
 			);
+			// Fabricated metadata exercises this helper independently of Markdown parsing.
+			Object.assign(assessment.findings[0], {
+				evidenceConfidence: "LOW",
+				verification: "unverified",
+				introduction: "pre-existing",
+			});
 			const outcome = buildReviewOutcome(
 				facts({ assessment, publishEligible: false }),
 			);
@@ -246,7 +266,7 @@ describe("parent-owned review outcome v1", () => {
 		);
 	});
 	it("cached tokens without origin observations remain honest and cause no mutation", () => {
-		const state = createPrGateState();
+		const state = fixtureState();
 		state.tokens.stampPass({ sha: head, reportStatus: "PASS", passedAt: 1 });
 		const token = state.tokens.get(head);
 		const outcome = cachedReviewOutcome(state, head);
@@ -266,7 +286,7 @@ describe("parent-owned review outcome v1", () => {
 		expect(state.tokens.get(head)).toBe(token);
 	});
 	it("cached origin is exact token identity and state; restamp/invalidate/crossHEAD cannot borrow", () => {
-		const state = createPrGateState();
+		const state = fixtureState();
 		state.tokens.stampPass({ sha: head, reportStatus: "PASS", passedAt: 1 });
 		const origin = buildReviewOutcome(facts());
 		present(state[OUTCOMES_BY_TOKEN]).set(
@@ -285,7 +305,7 @@ describe("parent-owned review outcome v1", () => {
 		expect(cachedReviewOutcome(state, head).runId).toBeNull();
 		state.tokens.invalidate(head);
 		expect(cachedReviewOutcome(state, head).publishEligible).toBe(false);
-		const other = createPrGateState();
+		const other = fixtureState();
 		other.tokens.stampPass({ sha: head, reportStatus: "PASS", passedAt: 1 });
 		expect(cachedReviewOutcome(other, head).runId).toBeNull();
 	});
