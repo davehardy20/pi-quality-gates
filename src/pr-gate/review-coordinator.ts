@@ -446,9 +446,19 @@ export function createReviewCoordinator(
 								run,
 								"PR review: cleanup pending; termination unconfirmed",
 							);
-							await result[PENDING_REVIEW_CLEANUP]?.catch(
-								() => new Promise<void>(() => {}),
-							);
+							await result[PENDING_REVIEW_CLEANUP]?.catch(() => {
+								if (!disposed && active === run) {
+									run.snapshot.lastActivity =
+										"cleanup failed; owned resources retained";
+									setStatus(
+										run,
+										"PR review: cleanup failed; resources retained",
+									);
+								}
+								// A failed cleanup cannot release ownership. Never expose
+								// arbitrary adapter/filesystem error text in session status.
+								return new Promise<void>(() => {});
+							});
 						}
 						finish(run, result);
 					} catch {

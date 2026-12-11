@@ -18,7 +18,9 @@ import {
 	createReviewDeadline,
 	type ReviewDeadline,
 } from "../shared/review-deadline.js";
+import { createValidationManifest } from "./required-validation.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
+import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
 
 // Accommodate ordinary native tool binaries without widening the total budget.
 const MAX_DEPENDENCY_FILE_BYTES = 128 * 1024 * 1024;
@@ -366,9 +368,6 @@ function unavailable(message: string): ReviewerResult {
 		command: "immutable-review-checkout",
 	};
 }
-
-import { createValidationManifest } from "./required-validation.js";
-import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
 
 /** Wrap the host bridge once, outside its model retry loop. The caller's real
  * context/auth authority stays intact; only execution paths point to the copy. */
