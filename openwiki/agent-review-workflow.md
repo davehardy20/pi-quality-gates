@@ -92,7 +92,7 @@ report, diff, or findings (those stay behind the dispatch result + sidecar/repor
 hygiene).
 
 | `status` | Meaning | Agent action |
-|---|---|---|
+| --- | --- | --- |
 | `started` | Eligible; background dispatch kicked off | **Wait** for the `pr-review-pass` message before publishing. Do not publish in the same batch. |
 | `already-passed` | Exact HEAD already has a PASS token | Publishing will be allowed; re-check then publish. |
 | `in-progress` | A review is already running (shared in-progress guard) | Wait for the current review's completion message; do not start another. |
@@ -214,6 +214,14 @@ this observation does not introduce a new gate. A cached token does not rerun
 review. Its original outcome is reused only for the exact token object; absent
 origin evidence, assessment/counts/validation/scope remain unknown while the
 existing token decision is preserved. A new token cannot borrow old evidence.
+
+An admitted new review clears the previous terminal outcome while it runs.
+Disabled and busy requests do not clear it; a refused request records its own
+pre-dispatch refusal. The active run identity and phase remain separate from
+terminal assessment facts. When pending worker or persistence cleanup finally
+settles, completion reports that cleanup finished and the review remains
+blocked. It does not restore an assessment or grant PASS. Failed cleanup retains
+ownership; cancellation and shutdown retain their usual delivery rules.
 
 For the host SDK bridge, a parseable, confirmed terminal assessment survives a
 validation-only failure as separate observations. The gate stays blocked and
@@ -365,7 +373,7 @@ verified test execution, on the exact HEAD.
 ## Source map (agent-review path)
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `src/pr-gate/pr-review-tool.ts` | Agent-callable `pr_review` custom tool definition |
 | `src/pr-gate/review-coordinator.ts` | Shared coordinator (eligibility, kickoff, in-progress guard) — `/pr-review` + `pr_review` |
 | `src/pr-gate/index.ts` | Registers the tool and the coordinator once |
@@ -394,7 +402,6 @@ verified test execution, on the exact HEAD.
    mutation or publishing.
 8. PASS requires verified test execution; missing/failed tests →
    `CANNOT_REVIEW` → blocked.
-
 
 ## Status and cancellation
 

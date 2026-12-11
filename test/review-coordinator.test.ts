@@ -9,6 +9,7 @@ import {
 	createReviewCoordinator,
 	type ReviewKickoffResult,
 } from "../src/pr-gate/review-coordinator.js";
+import { buildReviewOutcome } from "../src/pr-gate/review-outcome.js";
 import { PENDING_REVIEW_CLEANUP } from "../src/pr-gate/validation-runtime.js";
 
 interface SentMessage {
@@ -568,6 +569,121 @@ describe("createReviewCoordinator (shared by /pr-review and pr_review)", () => {
 });
 
 describe("retained cleanup failure diagnostics", () => {
+	it.each(["command", "tool"] as const)(
+		"clears the previous outcome only when a new %s run is admitted",
+		(origin) => {
+			const state = createPrGateState();
+			const previous = buildReviewOutcome({
+				publishEligible: false,
+				reason: "REVIEW_REFUSED",
+			});
+			state.lastReviewOutcome = previous;
+			const f = createCoordinator({
+				state,
+				dispatch: async () => new Promise(() => {}),
+			});
+			state.config.enabled = false;
+			expect(
+				f.coordinator.startReview({ ctx: createContext(), state, origin })
+					.status,
+			).toBe("disabled");
+			expect(state.lastReviewOutcome).toBe(previous);
+			state.config.enabled = true;
+			expect(
+				f.coordinator.startReview({
+					ctx: createContext(),
+					state,
+					origin,
+					brief: { version: 2 },
+				}).status,
+			).toBe("blocked");
+			expect(state.lastReviewOutcome).toMatchObject({
+				decisionSource: "PRE_DISPATCH_REFUSAL",
+			});
+			state.lastReviewOutcome = previous;
+			expect(
+				f.coordinator.startReview({ ctx: createContext(), state, origin })
+					.status,
+			).toBe("started");
+			expect(state.lastReviewOutcome).toBeUndefined();
+			state.lastReviewOutcome = previous;
+			expect(
+				f.coordinator.startReview({ ctx: createContext(), state, origin })
+					.status,
+			).toBe("in-progress");
+			expect(state.lastReviewOutcome).toBe(previous);
+			void f.coordinator.dispose();
+		},
+	);
+
+	it.each(["complete", "cancel", "shutdown"] as const)(
+		"keeps cleanup settlement truthful after %s",
+		async (mode) => {
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const outcome = buildReviewOutcome({
+				publishEligible: false,
+				reason: "ASSESSMENT_UNAVAILABLE",
+			});
+			const f = createCoordinator({
+				dispatch: async () => ({
+					report: null,
+					stamped: false,
+					escalated: false,
+					blocked: true,
+					message:
+						"Reviewer cleanup pending: termination is unconfirmed; checkout and review slot retained. No PASS.",
+					outcome,
+					[PENDING_REVIEW_CLEANUP]: held,
+				}),
+			});
+			f.coordinator.startReview({
+				ctx: createContext(),
+				state: f.state,
+				origin: "tool",
+			});
+			await vi.waitFor(() =>
+				expect(f.coordinator.getStatus().active?.phase).toBe("cleanup-pending"),
+			);
+			expect(
+				f.pi.sendMessage.mock.calls.some(
+					([message]) => message.details?.stamped !== undefined,
+				),
+			).toBe(false);
+			const shutdown =
+				mode === "shutdown" ? f.coordinator.dispose() : undefined;
+			if (mode === "cancel") f.coordinator.cancelReview();
+			release();
+			await shutdown;
+			await vi.waitFor(() => expect(f.coordinator.isInProgress()).toBe(false));
+			const terminal = f.pi.sendMessage.mock.calls.find(
+				([message]) => message.details?.stamped !== undefined,
+			)?.[0];
+			if (mode === "shutdown") {
+				expect(terminal).toBeUndefined();
+				return;
+			}
+			if (mode === "cancel") {
+				expect(terminal.customType).toBe("pr-review-cancelled");
+				expect(terminal.content).toContain("cancelled after cleanup");
+				expect(terminal.details.outcome.publishEligible).toBe(false);
+				return;
+			}
+			expect(terminal.content).toContain("cleanup completed");
+			expect(terminal.content).not.toMatch(/pending|unconfirmed|retained/);
+			expect(terminal.customType).toBe("pr-review-status");
+			expect(terminal.details).toMatchObject({
+				stamped: false,
+				blocked: true,
+				outcome,
+			});
+			expect(f.state.lastReviewOutcome).toBe(outcome);
+			expect(f.state.tokens.size).toBe(0);
+		},
+	);
+
 	it("shows a fixed passive diagnostic without leaking rejection data or releasing the slot", async () => {
 		let reject!: (error: Error) => void;
 		const held = new Promise<void>((_resolve, fail) => {

@@ -42,7 +42,7 @@ pi -e /Users/dave/tools/pi-quality-gates
 ## Slash commands
 
 | Command | Subsystem | Description |
-|---|---|---|
+| --- | --- | --- |
 | `/post-turn-linter-run [files...]` | Linter | Run linter now (optional file paths; `--no-fix` flag) |
 | `/post-turn-linter-fix` | Linter | Start a fix turn for latest findings (`--report-id=N`) |
 | `/post-turn-linter-report [mode]` | Linter | Recover sidecar report: `metadata`/`preview`/`slice`/`full` |
@@ -81,7 +81,7 @@ Create `.pi/linter.config.json` or `.opencode/linter.config.json` in your projec
 Key fields (source: `src/linter/types.ts`, `src/linter/config-loader.ts`):
 
 | Field | Default | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | `cooldownMs` | 15000 | Minimum ms between turn-end lint runs |
 | `reportMode` | `"auto-follow-up"` | `"report-only"` or `"auto-follow-up"` (auto-triggers fix turn) |
 | `runtimeMode` | `"auto"` | `"auto"`/`"parent"`/`"sub-agent"` — controls sidecar full-recovery behaviour |
@@ -127,6 +127,7 @@ Formatting/linting is via Biome (config in `/biome.json`); the `npm run lint` sc
 - [PR Gate](pr-gate.md) — PASS token flow, gate decision logic, push gate hook, child Pi reviewer dispatch, auto-review trigger, test execution plan, change-entrypoints, invariants, safe-edit guidance.
 - [Agent-Driven Review Workflow](agent-review-workflow.md) — How the agent calls `pr_review`, kickoff states, the end-to-end loop, and the retained safety boundaries (actor separation, fail-closed gate, exact-HEAD PASS, reviewer tool policy).
 - [Testing](testing.md) — Test patterns, conventions, commands, and source maps.
+- [Reviewer Evaluation](review-evaluation.md) — Synthetic corpus, optional bounded tuning pilot, independent adjudication and measurement limits.
 
 ## Key facts for agents
 
