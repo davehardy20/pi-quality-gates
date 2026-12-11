@@ -346,7 +346,7 @@ function buildAdaptersFromConfig(
 	return adapters;
 }
 
-function isBuiltInIgnoredAgentArtifact(filePath: string): boolean {
+export function isBuiltInIgnoredAgentArtifact(filePath: string): boolean {
 	const normalized = filePath.replace(/\\/g, "/");
 	return (
 		/(?:^|\/)agent\/plans\/[^/]+\.md$/i.test(normalized) ||

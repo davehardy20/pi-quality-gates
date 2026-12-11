@@ -13,7 +13,16 @@ import {
 	loadLinterConfig,
 	MAX_MODIFIED_FILES,
 } from "./core.js";
-import { createLinterPipeline, type LinterPipeline } from "./pipeline.js";
+import {
+	createOverflowLedger,
+	type OverflowLedger,
+	type OverflowLedgerHead,
+} from "./overflow-ledger.js";
+import {
+	createLinterPipeline,
+	isBuiltInIgnoredAgentArtifact,
+	type LinterPipeline,
+} from "./pipeline.js";
 import { retainFileReport } from "./report-builder.js";
 import {
 	buildSummaryFirstLintMessage,
@@ -33,6 +42,7 @@ import type {
 
 export interface LinterOrchestratorDependencies {
 	stopLspClients?: typeof stopAllLspClients;
+	overflowLedger?: OverflowLedger;
 	existsSync: typeof existsSync;
 	loadLinterConfig: typeof loadLinterConfig;
 	createPipeline: (
@@ -68,6 +78,12 @@ interface LinterControllerState {
 }
 
 export interface LinterStateSnapshot {
+	overflow?: {
+		epochs: number;
+		remaining: number;
+		ready: number;
+		error?: string;
+	} | null;
 	queuedFiles: number;
 	cooldownMs: number;
 	reportMode: ReportMode;
@@ -390,11 +406,13 @@ export function createLinterOrchestrator(
 	let activeRoot = process.cwd();
 	const cwd = () => activeRoot;
 	const editVersions = new Map<string, number>();
+	let validatingFiles = new Set<string>();
 	let editEpoch = 0;
 	const pendingRoots = new Map<string, { root: string; generation: number }>();
 	function invalidate(file: string): void {
 		editEpoch++;
-		editVersions.set(file, (editVersions.get(file) ?? 0) + 1);
+		if (validatingFiles.has(file))
+			editVersions.set(file, (editVersions.get(file) ?? 0) + 1);
 	}
 	const unresolved = new Map<
 		string,
@@ -407,10 +425,93 @@ export function createLinterOrchestrator(
 			projects?: Array<{ root: string; key: string }>;
 		}
 	>();
+	const overflowLedger = deps.overflowLedger ?? createOverflowLedger();
+	let overflowHead: OverflowLedgerHead | null = null;
+	let pendingOverflowIngests = 0;
+	let overflowTail: Promise<unknown> = Promise.resolve();
+	let finalization: Promise<void> | null = null;
+	async function settleOverflowFinalization(): Promise<void> {
+		let tail: Promise<unknown>;
+		do {
+			tail = overflowTail;
+			await Promise.all([tail.catch(() => undefined), finalization]);
+		} while (tail !== overflowTail || finalization);
+	}
+	function queueOperation(operation: () => Promise<void>): Promise<void> {
+		const expectedGeneration = generation;
+		const root = cwd();
+		const next = overflowTail
+			.catch(() => undefined)
+			.then(async () => {
+				if (
+					state.shutDown ||
+					generation !== expectedGeneration ||
+					cwd() !== root
+				)
+					return;
+				await operation();
+			});
+		overflowTail = next;
+		return next;
+	}
+	async function queueIngestOperation(
+		operation: () => Promise<void>,
+	): Promise<void> {
+		const expected = generation;
+		pendingOverflowIngests++;
+		try {
+			await queueOperation(operation);
+		} finally {
+			if (generation === expected) pendingOverflowIngests--;
+		}
+	}
+	function coverageStatus(ctx: ExtensionContext): void {
+		if (!overflowHead) return;
+		safeSetStatus(ctx, "post-turn-linter: incomplete coverage");
+		pi.sendMessage({
+			customType: "post-turn-linter-status",
+			content: `post-turn-linter: incomplete coverage (${overflowHead.remaining} pending obligations)`,
+			display: false,
+			details: {
+				status: "tool-error",
+				root: cwd(),
+				files: [],
+				overflowHead,
+				unresolvedFiles: [...unresolved].map(([file, value]) => ({
+					file,
+					kind: value.kind,
+					toolError: value.toolError,
+					projects: value.projects,
+					requiresFileCheck: value.requiresFileCheck,
+
+					configurationOnly: value.configurationOnly,
+				})),
+			},
+		});
+	}
+	async function refreshOverflow(
+		ctx: ExtensionContext,
+		includeBlocked = false,
+	): Promise<void> {
+		if (!overflowHead) return;
+		const expected = generation;
+		try {
+			const files = await overflowLedger.next(overflowHead, includeBlocked);
+			if (generation !== expected || state.shutDown) return;
+			state.modifiedFiles.clear();
+			for (const file of files) state.modifiedFiles.add(file);
+		} catch {
+			if (generation !== expected || state.shutDown) return;
+			overflowHead = await overflowLedger.markFailed(cwd(), generation);
+			state.modifiedFiles.clear();
+			coverageStatus(ctx);
+		}
+	}
 	let generation = 0;
 	type InitializationIntent = {
 		root: string;
 		generation: number;
+		shutdown?: true;
 		completed: boolean;
 		held: boolean;
 		carriedPending: Map<string, string[]>;
@@ -422,6 +523,7 @@ export function createLinterOrchestrator(
 		root: string,
 		intent: InitializationIntent,
 	): Promise<boolean> {
+		if (intent.shutdown) return false;
 		await intent.ready;
 		return (
 			intent.completed &&
@@ -447,6 +549,8 @@ export function createLinterOrchestrator(
 			settled: Promise.allSettled([
 				previous?.settled,
 				(deps.stopLspClients ?? stopAllLspClients)(ctx),
+				// Queue finalization also owns the old root until persistence settles.
+				overflowTail,
 			]),
 		};
 		activeRun = run;
@@ -587,16 +691,48 @@ export function createLinterOrchestrator(
 		return true;
 	}
 
-	async function reportLintFindings(
+	function reportLintFindings(
 		filesToLint: string[],
 		ctx: ExtensionContext,
 		options?: { forceTriggerTurn?: boolean; skipDedup?: boolean },
+	): Promise<void> {
+		let release!: () => void;
+		const completion = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		return reportLintFindingsOwned(
+			filesToLint,
+			ctx,
+			options,
+			completion,
+		).finally(() => {
+			if (finalization === completion) finalization = null;
+			release();
+		});
+	}
+	async function reportLintFindingsOwned(
+		filesToLint: string[],
+		ctx: ExtensionContext,
+		options: { forceTriggerTurn?: boolean; skipDedup?: boolean } | undefined,
+		completion: Promise<void>,
 	) {
-		if (state.shutDown) return;
+		if (state.shutDown || initializing) return;
 		safeSetStatus(ctx, "post-turn-linter: running");
 
 		const runGeneration = generation;
 		const runRoot = cwd();
+		validatingFiles = new Set(filesToLint);
+		editVersions.clear();
+		let epochIds: string[] = [];
+		await queueOperation(async () => {
+			if (!overflowHead) return;
+			try {
+				epochIds = await overflowLedger.ids(overflowHead);
+			} catch {
+				overflowHead = await overflowLedger.markFailed(runRoot, runGeneration);
+			}
+		});
+		if (state.shutDown || initializing || generation !== runGeneration) return;
 		const runEditEpoch = editEpoch;
 		const pendingAtStart = [...state.pendingToolFiles.values()].flat();
 		const snapshots = new Map(
@@ -615,7 +751,8 @@ export function createLinterOrchestrator(
 		let configurationFailed = false;
 		try {
 			const config = await deps.loadLinterConfig(runRoot);
-			if (state.shutDown || generation !== runGeneration) return;
+			if (state.shutDown || initializing || generation !== runGeneration)
+				return;
 			state.lspConfig = config.lsp ?? { enabled: false };
 			state.reportMode = config.reportMode ?? "report-only";
 			const pipeline = deps.createPipeline(
@@ -662,7 +799,8 @@ export function createLinterOrchestrator(
 				reportMode: state.reportMode,
 			};
 		}
-		if (state.shutDown || generation !== runGeneration) return;
+		if (state.shutDown || initializing || generation !== runGeneration) return;
+		finalization = completion;
 
 		const racedProject = result.projectValidations?.some(
 			(project) =>
@@ -722,32 +860,6 @@ export function createLinterOrchestrator(
 		for (const file of unresolved.keys()) {
 			if (!deps.existsSync(file)) unresolved.delete(file);
 		}
-		for (const [file, prior] of unresolved) {
-			if (
-				!configurationFailed &&
-				prior.configurationOnly &&
-				prior.kind === "tool-error" &&
-				!prior.projects?.length &&
-				!changed.includes(file) &&
-				result.skippedFiles.includes(file)
-			) {
-				unresolved.delete(file);
-				continue;
-			}
-			if (
-				prior.projects?.length &&
-				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
-				prior.projects.every((project) =>
-					result.projectValidations?.some(
-						(check) =>
-							check.clean &&
-							check.root === project.root &&
-							check.key === project.key,
-					),
-				)
-			)
-				unresolved.delete(file);
-		}
 
 		for (const file of verifiedClean) {
 			if (!unresolved.get(file)?.projects?.length) unresolved.delete(file);
@@ -800,6 +912,153 @@ export function createLinterOrchestrator(
 				});
 			}
 		}
+
+		await queueOperation(async () => {
+			if (!overflowHead || !epochIds.length) return;
+			const deleted = filesToLint.filter((file) => {
+				try {
+					deps.statSync(file);
+					return false;
+				} catch (error) {
+					return (error as NodeJS.ErrnoException).code === "ENOENT";
+				}
+			});
+			try {
+				overflowHead = await overflowLedger.complete(
+					overflowHead,
+					epochIds,
+					filesToLint,
+					verifiedClean,
+					deleted,
+					runGeneration,
+				);
+			} catch {
+				overflowHead = await overflowLedger.markFailed(runRoot, runGeneration);
+			}
+		});
+		if (state.shutDown || generation !== runGeneration) return;
+		const lateProjects =
+			editEpoch !== runEditEpoch
+				? (result.projectValidations ?? []).filter((project) => project.clean)
+				: [];
+		const localChanges = new Set(
+			filesToLint.filter((file) => {
+				if (!deps.existsSync(file)) return false;
+				const before = snapshots.get(file);
+				const after = getFileStats(file, deps.statSync);
+				return (
+					!before?.stats ||
+					!after ||
+					before.pending ||
+					before.version !== (editVersions.get(file) ?? 0) ||
+					before.stats.mtimeMs !== after.mtimeMs ||
+					before.stats.size !== after.size ||
+					[...state.pendingToolFiles.values()].some((files) =>
+						files.includes(file),
+					)
+				);
+			}),
+		);
+		const lateFiles = filesToLint.filter(
+			(file) =>
+				localChanges.has(file) ||
+				lateProjects.some((project) =>
+					isWithinDirectory(physicalPath(file), project.root),
+				),
+		);
+
+		if (lateFiles.length) {
+			for (const file of lateFiles) {
+				const projects = new Map(
+					[
+						...(unresolved.get(file)?.projects ?? []),
+						...lateProjects
+							.filter((project) =>
+								isWithinDirectory(physicalPath(file), project.root),
+							)
+							.map(({ root, key }) => ({ root, key })),
+					].map((project) => [
+						JSON.stringify([project.root, project.key]),
+						project,
+					]),
+				);
+				unresolved.set(file, {
+					kind: "tool-error",
+					report:
+						"File or project changed while validation was being finalized; a fresh check is required.",
+					toolError: true,
+					requiresFileCheck:
+						localChanges.has(file) || !verifiedClean.includes(file),
+					projects: [...projects.values()],
+				});
+			}
+			await queueIngestOperation(async () => {
+				if (
+					overflowHead ||
+					epochIds.length > 0 ||
+					state.modifiedFiles.size + lateFiles.length > MAX_MODIFIED_FILES
+				) {
+					const prior = overflowHead ? [] : [...state.modifiedFiles];
+					overflowHead = await overflowLedger.ingest(
+						overflowHead,
+						runRoot,
+						runGeneration,
+						new Set([...prior, ...lateFiles]),
+					);
+				} else for (const file of lateFiles) state.modifiedFiles.add(file);
+			});
+			result = {
+				...result,
+				kind: result.kind === "findings" ? "findings" : "tool-error",
+				hasToolErrors: true,
+				cleanFiles: result.cleanFiles?.filter(
+					(file) => !lateFiles.includes(file),
+				),
+				toolErrorFiles: [
+					...new Set([...(result.toolErrorFiles ?? []), ...lateFiles]),
+				],
+				projectValidations: result.projectValidations?.map((project) =>
+					lateProjects.includes(project)
+						? { ...project, clean: false }
+						: project,
+				),
+				report: [
+					result.report,
+					"Files or projects changed during validation finalization; a fresh check is required.",
+				]
+					.filter(Boolean)
+					.join("\n"),
+			};
+		}
+		if (state.shutDown || generation !== runGeneration) return;
+		for (const [file, prior] of unresolved) {
+			if (
+				!configurationFailed &&
+				prior.configurationOnly &&
+				prior.kind === "tool-error" &&
+				!prior.projects?.length &&
+				!changed.includes(file) &&
+				!lateFiles.includes(file) &&
+				result.skippedFiles.includes(file)
+			) {
+				unresolved.delete(file);
+				continue;
+			}
+			if (
+				prior.projects?.length &&
+				!lateFiles.includes(file) &&
+				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
+				prior.projects.every((project) =>
+					result.projectValidations?.some(
+						(check) =>
+							check.clean &&
+							check.root === project.root &&
+							check.key === project.key,
+					),
+				)
+			)
+				unresolved.delete(file);
+		}
 		if (unresolved.size > 0) {
 			const entries = [...unresolved.entries()];
 			const affectedFiles = entries
@@ -827,6 +1086,20 @@ export function createLinterOrchestrator(
 					.map(([file]) => file),
 			};
 		}
+		if ((overflowHead || pendingOverflowIngests > 0) && result.kind === "clean")
+			result = {
+				...result,
+				kind: "tool-error",
+				hasToolErrors: true,
+				report: [
+					`Validation coverage incomplete: ${overflowHead?.remaining ?? "unknown"} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`,
+					result.skippedFiles?.length
+						? "Skipped overflow paths remain unverified. Configure a trusted validator for their extensions (or a supported LSP server), then use --retry-overflow --no-fix. A manifest replay alone does not validate skipped paths."
+						: "",
+				]
+					.filter(Boolean)
+					.join("\n"),
+			};
 
 		state.reportMode = result.reportMode;
 		const checkedFiles = result.checkedFiles ?? filesToLint;
@@ -850,6 +1123,8 @@ export function createLinterOrchestrator(
 				display: false,
 				details: {
 					status: "tool-error",
+					root: runRoot,
+					overflowHead,
 					files: checkedFiles,
 					skippedFiles,
 					unresolvedFiles: [...unresolved].map(([file, value]) => ({
@@ -879,15 +1154,49 @@ export function createLinterOrchestrator(
 				customType: "post-turn-linter-status",
 				content: `post-turn-linter: clean (${coverageSummary})`,
 				display: false,
-				details: { status: "clean", files: checkedFiles, skippedFiles },
+				details: {
+					status: "clean",
+					root: runRoot,
+					overflowHead,
+					files: checkedFiles,
+					skippedFiles,
+				},
 			});
 
 			return;
 		}
 
+		function publishFindingsStatus(
+			summary?: ReturnType<typeof buildSummaryFirstLintMessage>["details"],
+		): void {
+			pi.sendMessage({
+				customType: "post-turn-linter-status",
+				content: `post-turn-linter: findings (${result.affectedFiles.length} file(s) affected; ${coverageSummary})`,
+				display: false,
+				details: {
+					status: "findings",
+					root: runRoot,
+					overflowHead,
+					files: checkedFiles,
+					skippedFiles,
+					affectedFiles: result.affectedFiles,
+					unresolvedFiles: [...unresolved].map(([file, value]) => ({
+						file,
+						kind: value.kind,
+						toolError: value.toolError,
+						projects: value.projects,
+						requiresFileCheck: value.requiresFileCheck,
+						configurationOnly: value.configurationOnly,
+					})),
+					summary,
+				},
+			});
+		}
+
 		const report = result.report;
 		const signature = buildReportSignature(filesToLint, result.signature);
 		if (!options?.skipDedup && signature === state.lastReportedSignature) {
+			publishFindingsStatus();
 			safeNotify(
 				ctx,
 				"post-turn-linter: same findings already reported",
@@ -943,26 +1252,7 @@ export function createLinterOrchestrator(
 			details: { lspConfig: state.lspConfig, summary: summary.details },
 		});
 
-		pi.sendMessage({
-			customType: "post-turn-linter-status",
-			content: `post-turn-linter: findings (${result.affectedFiles.length} file(s) affected; ${coverageSummary})`,
-			display: false,
-			details: {
-				status: "findings",
-				files: checkedFiles,
-				skippedFiles,
-				affectedFiles: result.affectedFiles,
-				unresolvedFiles: [...unresolved].map(([file, value]) => ({
-					file,
-					kind: value.kind,
-					toolError: value.toolError,
-					projects: value.projects,
-					requiresFileCheck: value.requiresFileCheck,
-					configurationOnly: value.configurationOnly,
-				})),
-				summary: summary.details,
-			},
-		});
+		publishFindingsStatus(summary.details);
 
 		if (shouldTriggerTurn) {
 			const queued = requestFixTurn(ctx, state.latestReportId);
@@ -995,7 +1285,7 @@ export function createLinterOrchestrator(
 				completed: false,
 				held: false,
 				carriedPending: new Map(
-					preservePending
+					preservePending && !initializing
 						? [...pendingRoots].flatMap(([id, pending]) => {
 								const files = state.pendingToolFiles.get(id);
 								return files &&
@@ -1030,17 +1320,35 @@ export function createLinterOrchestrator(
 		ctx: ExtensionContext,
 		intent: InitializationIntent,
 	): Promise<void> {
+		// Recovery owns the queue tail, so abort it before waiting on that tail.
+		// Keep authority intact until handed-off writes and publication settle.
+		intent.generation = generation;
+		cancelDeferredLint();
+		const finishing = finalization;
+		if (
+			!finishing &&
+			!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))
+		) {
+			intent.held = true;
+			return;
+		}
+		await settleOverflowFinalization();
+		if (initializing !== intent) return;
 		const initGeneration = ++generation;
 		intent.generation = initGeneration;
 		state.shutDown = true;
 		cancelDeferredLint();
-		if (!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))) {
+		if (
+			finishing &&
+			!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))
+		) {
 			intent.held = true;
 			return;
 		}
 		if (generation !== initGeneration) return;
 		activeRoot = intent.root;
 		editVersions.clear();
+		validatingFiles.clear();
 		pendingRoots.clear();
 		let config: LinterConfig;
 		let configurationError: string | null = null;
@@ -1072,6 +1380,8 @@ export function createLinterOrchestrator(
 		state.latestReportId = persistedLatestReport?.reportId ?? 0;
 		state.latestReportSidecar = persistedLatestReport?.sidecar ?? null;
 		state.pendingFixReportId = null;
+		overflowHead = null;
+		pendingOverflowIngests = 0;
 		unresolved.clear();
 		const branch = ctx.sessionManager?.getBranch?.() ?? [];
 		for (let i = branch.length - 1; i >= 0; i--) {
@@ -1084,6 +1394,8 @@ export function createLinterOrchestrator(
 			const details = entry.details as
 				| {
 						status?: string;
+						root?: string;
+						overflowHead?: OverflowLedgerHead | null;
 						files?: string[];
 						affectedFiles?: string[];
 						unresolvedFiles?: Array<{
@@ -1096,6 +1408,9 @@ export function createLinterOrchestrator(
 						}>;
 				  }
 				| undefined;
+			if (details?.root && details.root !== cwd()) continue;
+			if (details?.overflowHead && details.overflowHead.root === cwd())
+				overflowHead = details.overflowHead;
 			if (details?.status === "clean") break;
 			const saved =
 				details?.unresolvedFiles ??
@@ -1130,6 +1445,13 @@ export function createLinterOrchestrator(
 				});
 			break;
 		}
+		await overflowTail.catch(() => undefined);
+		if (generation !== initGeneration) return;
+		await overflowLedger.attach(cwd(), generation, overflowHead);
+		if (generation !== initGeneration) return;
+		await refreshOverflow(ctx);
+		if (generation !== initGeneration) return;
+
 		state.reportMode =
 			config.reportMode ?? DEFAULT_CONFIG.reportMode ?? "report-only";
 		state.lspConfig = configurationError
@@ -1151,6 +1473,8 @@ export function createLinterOrchestrator(
 				display: false,
 				details: {
 					status: "tool-error",
+					root: cwd(),
+					overflowHead,
 					files: [],
 					configurationError,
 					unresolvedFiles: [...unresolved].map(([file, value]) => ({
@@ -1163,6 +1487,9 @@ export function createLinterOrchestrator(
 					})),
 				},
 			});
+		} else if (overflowHead) {
+			coverageStatus(ctx);
+			if (state.modifiedFiles.size) scheduleLint(ctx, 0);
 		} else safeSetStatus(ctx, "post-turn-linter: ready");
 		if (initializing === intent) {
 			if (intent.held) {
@@ -1184,15 +1511,56 @@ export function createLinterOrchestrator(
 		await initialize(ctx, undefined, false);
 	}
 
-	async function shutdown(ctx: ExtensionContext): Promise<void> {
-		state.shutDown = true;
-		const intent = initializing;
-		initializing = null;
-		intent?.carriedPending.clear();
-		intent?.release();
-		generation += 1;
+	async function shutdown(
+		ctx: ExtensionContext,
+		intent?: InitializationIntent,
+	): Promise<void> {
+		if (!intent) {
+			let release!: () => void;
+			const ready = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			intent = {
+				root: cwd(),
+				generation,
+				shutdown: true,
+				completed: false,
+				held: false,
+				carriedPending: new Map(),
+				ready,
+				release,
+			};
+			const prior = initializing;
+			initializing = intent;
+			prior?.carriedPending.clear();
+			prior?.release();
+		}
+		if (initializing !== intent) return;
+		const closing = intent;
 		cancelDeferredLint();
-		if (!(await cancelActiveRun(ctx, () => shutdown(ctx)))) return;
+		const finishing = finalization;
+		if (
+			!finishing &&
+			!(await cancelActiveRun(ctx, () => shutdown(ctx, closing)))
+		) {
+			closing.held = true;
+			return;
+		}
+		await settleOverflowFinalization();
+		if (initializing !== closing) return;
+		if (
+			finishing &&
+			!(await cancelActiveRun(ctx, () => shutdown(ctx, closing)))
+		) {
+			closing.held = true;
+			return;
+		}
+		if (initializing !== closing) return;
+		state.shutDown = true;
+		initializing = null;
+		closing.carriedPending.clear();
+		closing.release();
+		generation += 1;
 		unresolved.clear();
 		state.modifiedFiles.clear();
 		state.pendingToolFiles.clear();
@@ -1210,7 +1578,9 @@ export function createLinterOrchestrator(
 		ctx?: ExtensionContext,
 	): Promise<void> {
 		const root = resolve(ctx?.cwd || cwd());
-		const filePaths = detectModifiedFilesFromToolEvent(event, root);
+		const filePaths = detectModifiedFilesFromToolEvent(event, root).filter(
+			(file) => !isBuiltInIgnoredAgentArtifact(file),
+		);
 		let transition = initializing;
 		if (ctx?.cwd && root !== cwd() && transition?.root !== root) {
 			const operation = initialize(ctx);
@@ -1262,9 +1632,48 @@ export function createLinterOrchestrator(
 				state.pendingToolFiles.get(event.toolCallId) ?? priorFiles ?? [];
 			state.pendingToolFiles.delete(event.toolCallId);
 		}
+		filePaths = filePaths.filter(
+			(file) => !isBuiltInIgnoredAgentArtifact(file),
+		);
 		for (const file of filePaths) invalidate(file);
 		if (event.isError || filePaths.length === 0) return;
 
+		const queued = new Set(state.modifiedFiles);
+		for (const file of filePaths) {
+			queued.add(file);
+			if (queued.size > MAX_MODIFIED_FILES) break;
+		}
+		if (
+			overflowHead ||
+			pendingOverflowIngests > 0 ||
+			queued.size > MAX_MODIFIED_FILES
+		) {
+			const expected = generation;
+			pendingOverflowIngests++;
+			try {
+				await queueOperation(async () => {
+					const hadHead = !!overflowHead;
+					const prior = hadHead ? [] : [...state.modifiedFiles];
+					function* paths() {
+						if (!hadHead) yield* prior;
+						yield* filePaths;
+					}
+					const next = await overflowLedger.ingest(
+						overflowHead,
+						root,
+						expected,
+						paths(),
+					);
+					if (generation !== expected || state.shutDown) return;
+					overflowHead = next;
+					if (!state.runInProgress) await refreshOverflow(ctx);
+					coverageStatus(ctx);
+				});
+			} finally {
+				if (generation === expected) pendingOverflowIngests--;
+			}
+			return;
+		}
 		const beforeSize = state.modifiedFiles.size;
 		for (const filePath of filePaths) {
 			if (!deps.existsSync(filePath)) {
@@ -1321,6 +1730,9 @@ export function createLinterOrchestrator(
 		} finally {
 			if (generation === runGeneration) {
 				state.runInProgress = false;
+				validatingFiles.clear();
+				editVersions.clear();
+				await queueOperation(() => refreshOverflow(ctx));
 				if (state.modifiedFiles.size > 0)
 					scheduleLint(ctx, state.cooldownMs - (Date.now() - state.lastRunAt));
 			}
@@ -1330,9 +1742,18 @@ export function createLinterOrchestrator(
 	function registerCommands(api: ExtensionAPI): void {
 		api.registerCommand("post-turn-linter-run", {
 			description:
-				"Run post-turn-linter now. Optionally pass file paths separated by spaces. Use --no-fix to report without triggering a follow-up fix turn.",
+				"Run lint on optional file paths. --no-fix reports only; --retry-overflow retries blocked coverage; --recover-overflow=JSONL [--epoch=ID] replays a complete original manifest.",
 			handler: async (args, ctx) => {
-				if (ctx.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
+				const root = resolve(ctx.cwd || cwd());
+				let transition = initializing;
+				if (ctx.cwd && root !== cwd() && transition?.root !== root) {
+					const operation = initialize(ctx);
+					transition = initializing;
+					await operation;
+				}
+				if (transition && !(await awaitInitialization(root, transition)))
+					return;
+				if (root !== cwd()) return;
 				if (state.runInProgress) {
 					safeNotify(
 						ctx,
@@ -1346,10 +1767,88 @@ export function createLinterOrchestrator(
 					return;
 				}
 
+				const commandGeneration = generation;
 				const rawArgs = (args || "").trim();
 				const shouldTriggerFixTurn = !rawArgs.includes("--no-fix");
-				const requestedFiles = tokenizeArgs(rawArgs)
-					.filter((part) => part !== "--no-fix")
+				const parts = tokenizeArgs(rawArgs);
+				const recovery = parts
+					.find((part) => part.startsWith("--recover-overflow="))
+					?.slice("--recover-overflow=".length);
+				const epoch = parts
+					.find((part) => part.startsWith("--epoch="))
+					?.slice("--epoch=".length);
+				if (recovery && overflowHead) {
+					const expected = generation;
+					state.runInProgress = true;
+					try {
+						await queueOperation(async () => {
+							if (!overflowHead || initializing) return;
+							const abort = new AbortController();
+							const settled = overflowLedger.recover(
+								overflowHead,
+								resolve(cwd(), recovery),
+								generation,
+								epoch,
+								abort.signal,
+							);
+							const owned = { abort, settled };
+							activeRun = owned;
+							try {
+								const next = await settled;
+								if (generation === expected && !state.shutDown)
+									overflowHead = next;
+							} finally {
+								if (activeRun === owned) activeRun = null;
+							}
+							if (generation === expected && !state.shutDown) {
+								await refreshOverflow(ctx, true);
+								coverageStatus(ctx);
+							}
+						});
+					} catch {
+						if (
+							generation !== expected ||
+							initializing ||
+							state.shutDown ||
+							root !== cwd()
+						)
+							return;
+						safeNotify(
+							ctx,
+							"Overflow recovery refused; the original coverage barrier remains. Check the complete manifest and private storage.",
+							"error",
+						);
+						coverageStatus(ctx);
+						return;
+					} finally {
+						if (generation === expected) state.runInProgress = false;
+					}
+				}
+				if (
+					generation !== commandGeneration ||
+					initializing ||
+					state.shutDown ||
+					root !== cwd()
+				)
+					return;
+				if (parts.includes("--retry-overflow") && overflowHead) {
+					const expected = generation;
+					state.runInProgress = true;
+					try {
+						await queueOperation(() => refreshOverflow(ctx, true));
+					} finally {
+						if (generation === expected) state.runInProgress = false;
+					}
+					if (
+						generation !== expected ||
+						initializing ||
+						state.shutDown ||
+						root !== cwd()
+					)
+						return;
+				}
+				const requestedFiles = parts
+					.filter((part) => !part.startsWith("--"))
 					.map((filePath) => normalizeFilePath(filePath, ctx.cwd || cwd()))
 					.filter((filePath): filePath is string => Boolean(filePath))
 					.filter((filePath) => deps.existsSync(filePath));
@@ -1391,6 +1890,9 @@ export function createLinterOrchestrator(
 				} finally {
 					if (generation === runGeneration) {
 						state.runInProgress = false;
+						validatingFiles.clear();
+						editVersions.clear();
+						await queueOperation(() => refreshOverflow(ctx));
 						if (state.modifiedFiles.size > 0)
 							scheduleLint(
 								ctx,
@@ -1514,6 +2016,15 @@ export function createLinterOrchestrator(
 					ctx,
 					[
 						`queued files: ${state.modifiedFiles.size}`,
+						...(overflowHead
+							? [
+									`overflow: ${overflowHead.remaining} pending, ${overflowHead.ready} ready, ${overflowHead.epochs} epoch(s)`,
+									`overflow identity: ${overflowHead.identity} (${overflowHead.total} original paths)`,
+									`overflow ledger: ${overflowHead.file ?? "unavailable"}`,
+									`overflow error: ${overflowHead.error ?? "none"}`,
+									"overflow recovery: --retry-overflow or --recover-overflow=JSONL [--epoch=ID] (see OpenWiki linter)",
+								]
+							: []),
 						`cooldownMs: ${state.cooldownMs}`,
 						`reportMode: ${state.reportMode}`,
 						`runInProgress: ${state.runInProgress}`,
@@ -1531,6 +2042,14 @@ export function createLinterOrchestrator(
 	function getStateSnapshot(): LinterStateSnapshot {
 		return {
 			queuedFiles: state.modifiedFiles.size,
+			overflow: overflowHead
+				? {
+						epochs: overflowHead.epochs,
+						remaining: overflowHead.remaining,
+						ready: overflowHead.ready,
+						error: overflowHead.error,
+					}
+				: null,
 			cooldownMs: state.cooldownMs,
 			reportMode: state.reportMode,
 			runInProgress: state.runInProgress,

@@ -35,7 +35,7 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 **Invariants:**
 - Only one run at a time (`runInProgress` guard).
 - Cooldown enforced: `now - lastRunAt >= cooldownMs`. A run suppressed by cooldown is **rescheduled** (`scheduleLint`), and remaining queued files are drained after a completed run, so queued files are never silently dropped.
-- Modified files capped at `MAX_MODIFIED_FILES = 1000` (`src/linter/config-loader.ts`).
+- The ready queue is capped at `MAX_MODIFIED_FILES = 1000`; larger events persist bounded overflow obligations. Incomplete coverage remains until every obligation validates or is confirmed deleted. See [overflow recovery](linter-queue-recovery.md).
 - `cleanFiles` grants authority only when every covering validator succeeds. Every observed Pi mutation invalidates that authority, even with equal stats; pre-run snapshots and mutation epochs requeue concurrent edits. Failed coverage remains unresolved until a fresh successful check or confirmed deletion. Unchanged-file cache reuse is not performed. A clean LSP result cannot override CLI findings or failed-tool coverage.
 - Signature dedup prevents re-reporting identical findings (`lastReportedSignature`).
 
@@ -111,7 +111,7 @@ If `config.enabled` is false, returns `clean` with no checked files. Go LSP supp
 - `parseJsoncConfig(configData)` — strips `//` and `/* */` comments and trailing commas for markdownlint config only.
 - `getLinterForFile(filePath, config)` — looks up linter definition by file extension.
 - `loadMarkdownlintConfig(directory)` — loads `.markdownlint.jsonc`/`.json` and merges over `DEFAULT_MARKDOWNLINT_CONFIG`.
-- `MAX_MODIFIED_FILES = 1000` — cap on tracked modified files.
+- `MAX_MODIFIED_FILES = 1000` — ready-chunk cap; overflow identities persist separately.
 
 Config keys in `linters` are file extensions (e.g., `".ts"`).
 
@@ -137,7 +137,7 @@ Registered in `src/linter/orchestrator.ts` → `registerCommands`:
 
 | Command | Behavior |
 | --- | --- |
-| `post-turn-linter-run` | Manually trigger lint. Accepts file paths, `--no-fix` flag. `skipDedup: true`. |
+| `post-turn-linter-run` | Manually trigger lint. Accepts file paths, `--no-fix`, `--retry-overflow`, `--recover-overflow=JSONL` and optional `--epoch=ID`; see [recovery](linter-queue-recovery.md). `skipDedup: true`. |
 | `post-turn-linter-fix` | Start a fix turn for latest findings. Accepts `--report-id=N`. |
 | `post-turn-linter-report` | Recover sidecar: `metadata`/`preview`/`slice`/`full`. `--offset`, `--length`, `--ack-context-cost`. Full allowed without ack in sub-agent runtime. |
 | `post-turn-linter-status` | Display internal state snapshot. |
@@ -194,12 +194,12 @@ A transitional re-export module for backward compatibility during refactoring. R
 
 1. Only one lint run at a time (`runInProgress` guard).
 2. Cooldown enforced before turn-end runs; suppressed or leftover queued files are rescheduled and drained, never dropped.
-3. Modified files capped at 1000.
+3. The ready queue is capped at 1000; persistent overflow obligations prevent silent coverage loss.
 4. Only affirmatively validated files (`cleanFiles`) clear unresolved coverage; files with failed tool coverage stay unresolved until a later successful check or deletion; skipped files never establish clean authority.
 5. Signature dedup prevents re-reporting identical findings.
 6. LSP adapter always runs after extension adapters and receives all filtered files; its failed coverage is retained even when another validator is clean.
 7. Sidecar files written atomically with `mode: 0o600`; secrets always redacted.
-8. Built-in ignored artifacts (`agent/plans/*.md`) are never linted.
+8. Built-in ignored plan artifacts are excluded before queueing and are never linted.
 
 ## Common failure modes
 
@@ -228,7 +228,8 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/pipeline.ts` | Adapter orchestration and execution |
 | `src/linter/linux-process-group.ts` | Bounded Linux state observation; zombie-only groups have no executable members |
 | `src/linter/owned-command.ts` | Bounded cancellable CLI ownership, settlement and quarantine |
-| `src/linter/config-loader.ts` | Configuration loading and JSONC parsing |
+| `src/linter/config-loader.ts`, `config-validation.ts` | Bounded strict-JSON linter config and separate Markdownlint JSONC parsing |
+| `src/linter/overflow-ledger.ts`, `overflow-queue.ts`, `queue-storage.ts` | Root-bound persistent obligations, streamed recovery and private retirement |
 | `src/linter/types.ts` | Core type definitions |
 | `src/linter/core.ts` | Deprecated backward-compatibility re-export shim |
 | `src/linter/markdownlint.ts` | Markdownlint engine (ignore handling, formatting, config) |
@@ -244,4 +245,4 @@ A transitional re-export module for backward compatibility during refactoring. R
 
 The runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. Pipeline and lifecycle hooks propagate cancellation to this runner.
 
-The overflow kernel (`overflow-ledger.ts`, `overflow-queue.ts`, `queue-storage.ts`) is standalone pending orchestrator integration. It persists owner/root-bound epochs with bounded storage, digest-bound streamed recovery and journaled retirement. Existing event queue behavior is unchanged by this prerequisite; do not claim overflow coverage until integration lands. Empty epochs are rejected before storage. Snapshot read/next/ids/complete failures retain the current head; callers must mark and persist unknown coverage with `markFailed` before complete original-manifest recovery.
+The overflow kernel (`overflow-ledger.ts`, `overflow-queue.ts`, `queue-storage.ts`) rejects empty epochs before storage. Snapshot read/next/ids/complete failures retain the current head; callers must mark and persist unknown coverage with `markFailed` before complete original-manifest recovery.
