@@ -71,7 +71,7 @@ interface LinterAdapter {
 Spawns CLI linters as child processes. Three execution modes:
 
 | Mode | Behavior |
-|---|---|
+| --- | --- |
 | `per-file` (default) | Appends file paths to args; runs in batches of 50 (`BATCH_SIZE`); groups by execution cwd for Biome |
 | `workspace` | Groups by project root (walks up to `Cargo.toml`, `package.json`, `.tflint.hcl`, `.git`); no file args |
 | `project-root` | Groups by explicit `rootMarker`; no file args |
@@ -132,7 +132,7 @@ See [Architecture](architecture.md) → Report sidecar for the generic sidecar s
 Registered in `src/linter/orchestrator.ts` → `registerCommands`:
 
 | Command | Behavior |
-|---|---|
+| --- | --- |
 | `post-turn-linter-run` | Manually trigger lint. Accepts file paths, `--no-fix` flag. `skipDedup: true`. |
 | `post-turn-linter-fix` | Start a fix turn for latest findings. Accepts `--report-id=N`. |
 | `post-turn-linter-report` | Recover sidecar: `metadata`/`preview`/`slice`/`full`. `--offset`, `--length`, `--ack-context-cost`. Full allowed without ack in sub-agent runtime. |
@@ -149,7 +149,7 @@ The fix prompt instructs the agent to **continue the active task** after fixing 
 Defined in `src/linter/types.ts`:
 
 | Type | Values |
-|---|---|
+| --- | --- |
 | `ValidationKind` | `"clean"` \| `"findings"` \| `"tool-error"` |
 | `ValidationOutcome` | `{ kind, report, affectedFiles, signature, checkedFiles?, cleanFiles?, toolErrorFiles?, hasToolErrors? }` — `cleanFiles` are affirmatively validated (cache-safe); `toolErrorFiles`/`hasToolErrors` mark failed tool coverage that must survive composition |
 | `ReportMode` | `"report-only"` \| `"auto-follow-up"` |
@@ -168,7 +168,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 ## Change-entrypoints
 
 | To change... | Start at | Watch out for |
-|---|---|---|
+| --- | --- | --- |
 | Default linter assignments | `src/linter/config-loader.ts` → `DEFAULT_CONFIG` | Config keys are file extensions |
 | Markdownlint config defaults | `src/linter/markdownlint.ts` → `DEFAULT_MARKDOWNLINT_CONFIG` | User config merges over defaults |
 | Summary finding caps | `src/linter/report-hygiene.ts` → `DEFAULT_*` constants | These control context budget |
@@ -209,10 +209,12 @@ A transitional re-export module for backward compatibility during refactoring. R
 ## Source map
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `src/linter/index.ts` | Extension registration entry point |
 | `src/linter/orchestrator.ts` | Central state machine: lifecycle, events, commands, state |
 | `src/linter/pipeline.ts` | Adapter orchestration and execution |
+| `src/linter/linux-process-group.ts` | Bounded Linux process-state observation; zombie-only groups have no executable members |
+| `src/linter/owned-command.ts` | Standalone bounded CLI runner; Linux zombie-only groups count as terminated; integration follows separately |
 | `src/linter/config-loader.ts` | Configuration loading and JSONC parsing |
 | `src/linter/types.ts` | Core type definitions |
 | `src/linter/core.ts` | Deprecated backward-compatibility re-export shim |
@@ -226,3 +228,5 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/adapters/go.ts` | Go adapter composing modified-file `gofmt` checks with module-scoped `go vet` |
 | `src/linter/adapters/markdownlint.ts` | Markdownlint adapter wrapper |
 | `src/linter/adapters/lsp.ts` | LSP diagnostics adapter |
+
+The standalone runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. The full linter integration follows in a dependent change.
