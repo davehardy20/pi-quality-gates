@@ -871,6 +871,70 @@ describe("post-turn linter state transitions", () => {
 		},
 	);
 
+	it.each(["same-root", "other-root", "shutdown"])(
+		"finishes late-edit validation before lifecycle reset (%s)",
+		async (transition) => {
+			vi.useFakeTimers();
+			const store = queueLedger();
+			let hold = false;
+			let entered!: () => void;
+			let release!: () => void;
+			let mtimeMs = 1;
+			const entering = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const ledger: OverflowLedger = {
+				...store,
+				complete: async (...args) => {
+					const next = await store.complete(...args);
+					if (hold) {
+						entered();
+						await gate;
+					}
+					return next;
+				},
+			};
+			const f = await fixture(async (paths) => clean(paths), 0, {
+				cwd: "/repo",
+				overflowLedger: ledger,
+				stat: () => ({ mtimeMs, size: 1 }),
+			});
+			await f.queue(
+				Array.from({ length: 1001 }, (_, i) => `/repo/final-${i}.ts`),
+			);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			hold = true;
+			const finishing = f.orchestrator.onTurnEnd(f.ctx as never);
+			await entering;
+			mtimeMs++;
+			if (transition === "other-root") f.ctx.cwd = "/other";
+			const resetting =
+				transition === "shutdown"
+					? f.orchestrator.shutdown(f.ctx as never)
+					: f.orchestrator.initialize(f.ctx as never);
+			release();
+			await Promise.all([finishing, resetting]);
+			hold = false;
+			if (transition !== "same-root") {
+				f.ctx.cwd = "/repo";
+				await f.orchestrator.initialize(f.ctx as never);
+			}
+			expect(f.orchestrator.getStateSnapshot().overflow).toMatchObject({
+				remaining: 1,
+				ready: 1,
+			});
+			expect(f.orchestrator.getStateSnapshot().overflow?.error).toBeUndefined();
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
 	it("settles queued persistence before installing a replacement context root", async () => {
 		vi.useFakeTimers();
 		const store = queueLedger();

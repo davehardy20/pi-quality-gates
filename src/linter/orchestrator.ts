@@ -429,6 +429,14 @@ export function createLinterOrchestrator(
 	let overflowHead: OverflowLedgerHead | null = null;
 	let pendingOverflowIngests = 0;
 	let overflowTail: Promise<unknown> = Promise.resolve();
+	let finalization: Promise<void> | null = null;
+	async function settleOverflowFinalization(): Promise<void> {
+		let tail: Promise<unknown>;
+		do {
+			tail = overflowTail;
+			await Promise.all([tail.catch(() => undefined), finalization]);
+		} while (tail !== overflowTail || finalization);
+	}
 	function queueOperation(operation: () => Promise<void>): Promise<void> {
 		const expectedGeneration = generation;
 		const root = cwd();
@@ -670,10 +678,30 @@ export function createLinterOrchestrator(
 		return true;
 	}
 
-	async function reportLintFindings(
+	function reportLintFindings(
 		filesToLint: string[],
 		ctx: ExtensionContext,
 		options?: { forceTriggerTurn?: boolean; skipDedup?: boolean },
+	): Promise<void> {
+		let release!: () => void;
+		const completion = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		return reportLintFindingsOwned(
+			filesToLint,
+			ctx,
+			options,
+			completion,
+		).finally(() => {
+			if (finalization === completion) finalization = null;
+			release();
+		});
+	}
+	async function reportLintFindingsOwned(
+		filesToLint: string[],
+		ctx: ExtensionContext,
+		options: { forceTriggerTurn?: boolean; skipDedup?: boolean } | undefined,
+		completion: Promise<void>,
 	) {
 		if (state.shutDown) return;
 		safeSetStatus(ctx, "post-turn-linter: running");
@@ -758,6 +786,7 @@ export function createLinterOrchestrator(
 			};
 		}
 		if (state.shutDown || generation !== runGeneration) return;
+		finalization = completion;
 
 		const racedProject = result.projectValidations?.some(
 			(project) =>
@@ -952,6 +981,7 @@ export function createLinterOrchestrator(
 			await queueOperation(async () => {
 				if (
 					overflowHead ||
+					epochIds.length > 0 ||
 					state.modifiedFiles.size + lateFiles.length > MAX_MODIFIED_FILES
 				) {
 					const prior = overflowHead ? [] : [...state.modifiedFiles];
@@ -1268,10 +1298,10 @@ export function createLinterOrchestrator(
 		ctx: ExtensionContext,
 		intent: InitializationIntent,
 	): Promise<void> {
-		// Tool results have already handed these paths to the serialized writer.
-		// Let it persist and publish their old-root head before changing the
-		// generation or reading restoration status. New callbacks await intent.
-		await overflowTail.catch(() => undefined);
+		// Finalization may append more writes after the current tail settles.
+		// Await its publication and a stable tail before changing authority.
+		// New callbacks await this exact initialization intent.
+		await settleOverflowFinalization();
 		if (initializing !== intent) return;
 		const initGeneration = ++generation;
 		intent.generation = initGeneration;
@@ -1448,6 +1478,9 @@ export function createLinterOrchestrator(
 	}
 
 	async function shutdown(ctx: ExtensionContext): Promise<void> {
+		// A running validator must still be cancelled synchronously. Once its
+		// pipeline has settled, let durable finalization publish before reset.
+		if (!activeRun) await settleOverflowFinalization();
 		state.shutDown = true;
 		const intent = initializing;
 		initializing = null;
