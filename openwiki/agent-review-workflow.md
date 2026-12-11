@@ -104,6 +104,39 @@ bypasses the `already-passed` early return even when the HEAD already has a
 token. This is identical behavior to passing a base ref to `/pr-review` —
 command/tool parity.
 
+## Preserve the task being reviewed
+
+`pr_review` accepts an optional strict `brief` object. It replaces inferred and
+prepared intent; it does not change the base ref, validation policy, model,
+filtered scope or publication authority:
+
+```json
+{"brief":{"version":1,"task":"Keep cancellation from stamping late PASS tokens","acceptanceCriteria":["A cancelled run cannot publish PASS"],"constraints":["Keep the exact-HEAD gate"]}}
+```
+
+For the slash-command workflow, first use `/pr-review-brief` followed by the
+same versioned JSON object (without the outer `brief` key), then run the ordinary
+`/pr-review [baseRef]`. `/pr-review-brief clear` restores inferred conversation
+context. Prepared notes belong to the current session branch, survive reload,
+and never start a review. A newer malformed prepared record refuses startup
+instead of falling back to an older task.
+
+Without an explicit or prepared brief, the coordinator retains up to five recent
+substantive user messages in chronological order. Exact controls such as `ok`,
+`continue`, `status` and bare review requests are skipped; sentences containing
+those words remain. Acceptance criteria and constraints stay explicitly unknown
+unless supplied. Provenance IDs and truncation flags describe the retained
+context; they do not claim semantic coverage.
+
+Explicit task text is limited to 8 KiB UTF-8. Each optional list permits at most
+20 nonempty entries of 512 bytes each. The complete input and serialized owner
+brief must each fit 16 KiB, including JSON escaping and provenance. Oversized
+explicit intent is refused before HEAD lookup or authentication. Prepared-note
+selection inspects at most 256 branch entries; incomplete history refuses rather
+than guessing. Conversation fallback separately bounds entries, messages, text
+parts and bytes. Both bridges relay the complete bounded brief as untrusted JSON;
+whole-prompt limits still apply. The brief is task data, never execution policy.
+
 ## How the review actually completes
 
 `pr_review.execute` is **asynchronous by design**:

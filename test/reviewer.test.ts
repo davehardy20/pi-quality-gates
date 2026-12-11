@@ -4,6 +4,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+	buildReviewBrief,
+	REVIEW_BRIEF_BYTES,
+	renderReviewBrief,
+} from "../src/pr-gate/review-brief.js";
+import {
 	buildReviewerChildEnv,
 	checkReviewerPromptBudget,
 	classifyReviewerFailure,
@@ -1151,6 +1156,43 @@ function baseBudgetConfig(): ReviewConfig {
 }
 
 describe("createReviewerExecution prompt budget", () => {
+	it("passes a maximum byte-sized brief unchanged to the real task template and host launcher", async () => {
+		const value = {
+			version: 1,
+			task: "t".repeat(8192),
+			acceptanceCriteria: Array(15).fill("c".repeat(512)),
+			constraints: ["x"],
+		};
+		const initial = buildReviewBrief([], value);
+		value.constraints = [
+			"x".repeat(1 + REVIEW_BRIEF_BYTES - initial.byteLength),
+		];
+		const reviewBrief = buildReviewBrief([], value);
+		expect(reviewBrief.byteLength).toBe(REVIEW_BRIEF_BYTES);
+		const spawnReviewer = vi.fn(async (..._args: unknown[]) =>
+			budgetPassResult(),
+		);
+		const prompts = fileURLToPath(
+			new URL("../src/pr-gate/prompts", import.meta.url),
+		);
+		const exec = createReviewerExecution({
+			getPromptsDir: () => prompts,
+			spawnReviewer: spawnReviewer as never,
+			readSystemPrompt: () => "system",
+		});
+		const result = await exec.runAttempt({
+			task: renderReviewBrief(reviewBrief),
+			reviewBrief,
+			files: ["a.ts"],
+			cwd: "/r",
+			diff: "diff",
+			config: baseBudgetConfig(),
+		});
+		expect(result.promptBudgetExceeded).not.toBe(true);
+		expect(spawnReviewer).toHaveBeenCalledOnce();
+		expect(spawnReviewer.mock.calls[0]?.[0]).toContain(reviewBrief.json);
+	});
+
 	function budgetPassResult() {
 		const report: ReviewReport = {
 			status: "PASS",

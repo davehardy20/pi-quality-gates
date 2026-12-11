@@ -18,8 +18,10 @@ import {
 import type { PassTokenStore } from "./pass-token-store.js";
 import { getPassBlockingTestExecutionReason } from "./pr-review-dispatch.js";
 import type { ValidationManifest } from "./required-validation.js";
+import { type OwnerReviewBrief, renderReviewBrief } from "./review-brief.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
 import {
+	checkReviewerPromptBudget,
 	createBoundedTextCapture,
 	reviewDeadlineExceeded,
 } from "./reviewer.js";
@@ -195,6 +197,7 @@ function truncateMetadata(value: string | undefined, maxChars: number): string {
 function renderParentInstruction(input: {
 	requestId: string;
 	task: string;
+	reviewBrief?: OwnerReviewBrief;
 	files: string[];
 	diff: string | undefined;
 	testPlan: string | undefined;
@@ -225,7 +228,9 @@ function renderParentInstruction(input: {
 		`Parent diff omitted: ${input.diff?.length ?? 0} chars`,
 		"",
 		"Review scope/task (bounded metadata):",
-		truncateMetadata(input.task, MAX_PARENT_TASK_CHARS),
+		input.reviewBrief
+			? renderReviewBrief(input.reviewBrief)
+			: truncateMetadata(input.task, MAX_PARENT_TASK_CHARS),
 		"",
 		"Changed files (bounded summary):",
 		...(fileLines.length > 0 ? fileLines : ["(no changed files)"]),
@@ -565,6 +570,7 @@ export function createOrchestratorReviewerExecution(
 				const instruction = renderParentInstruction({
 					requestId,
 					task: input.task,
+					reviewBrief: input.reviewBrief,
 					files: input.files,
 					diff: input.diff,
 					testPlan,
@@ -575,6 +581,18 @@ export function createOrchestratorReviewerExecution(
 						input.config.respectGitignore,
 					skipFile: input.config.skipFile,
 				});
+
+				const promptBudget = checkReviewerPromptBudget(
+					instruction,
+					input.config,
+				);
+				if (!promptBudget.ok)
+					return {
+						...unavailableResult(
+							"PR review relay exceeds the complete prompt budget. Nothing started.",
+						),
+						promptBudgetExceeded: true,
+					};
 
 				// Preserve exact request→HEAD correlation after timeout so a late
 				// result never trusts the current HEAD.

@@ -1,3 +1,4 @@
+import type { OwnerReviewBrief } from "./review-brief.js";
 // ── Post-Turn Reviewer — Context gathering and child Pi spawn ──
 //
 // This module handles the reviewer execution pipeline:
@@ -127,6 +128,7 @@ export interface ReviewerAttemptInput {
   /** Original repository authority when execution uses an owned captured checkout. */
   sourceCwd?: string;
   task: string;
+  reviewBrief?: OwnerReviewBrief;
   files: string[];
   cwd: string;
   config: ReviewConfig;

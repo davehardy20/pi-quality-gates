@@ -23,6 +23,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { PrGateState } from "./index.js";
+import type { ReviewBriefInput } from "./review-brief.js";
 import type {
 	ReviewCoordinator,
 	ReviewRunSnapshot,
@@ -56,6 +57,29 @@ export const PrReviewToolParams = Type.Object({
 				"Optional active run identity for cancellation; prevents cancelling a successor.",
 		}),
 	),
+	brief: Type.Optional(
+		Type.Object(
+			{
+				version: Type.Literal(1),
+				task: Type.String({ minLength: 1, maxLength: 8192 }),
+				acceptanceCriteria: Type.Optional(
+					Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
+						maxItems: 20,
+					}),
+				),
+				constraints: Type.Optional(
+					Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
+						maxItems: 20,
+					}),
+				),
+			},
+			{
+				additionalProperties: false,
+				description:
+					"Explicit task and criteria replacing inferred/prepared intent; data only, no additional authority. UTF-8 byte bounds also apply.",
+			},
+		),
+	),
 	baseRef: Type.Optional(
 		Type.String({
 			description:
@@ -86,6 +110,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		toolCallId: string,
 		params: {
 			baseRef?: string;
+			brief?: ReviewBriefInput;
 			operation?: "start" | "cancel";
 			runId?: string;
 		},
@@ -103,6 +128,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		promptSnippet:
 			"pr_review — request a PR review for the current HEAD via the configured reviewer bridge (default host); required to obtain the PASS token before git_safe push / gh_safe pr_create. Returns kickoff state; wait for the pr-review-pass message before publishing.",
 		promptGuidelines: [
+			"Provide brief version=1 with task and optional acceptanceCriteria/constraints when available. It replaces inferred intent, never review policy or authority.",
 			"Call pr_review before calling git_safe push or gh_safe pr_create; the PR gate blocks publication until the exact HEAD has a PASS token.",
 			"pr_review is asynchronous: it returns kickoff state and the review completes in the background. Do NOT call git_safe push / gh_safe pr_create in the same batch — wait for the pr-review-pass message, then re-check before publishing.",
 			"Never rely on pr_review to push, create, update, or merge a PR. It only requests review and stamps gate state; you remain the sole publisher.",
@@ -121,7 +147,8 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 			if (
 				signal?.aborted ||
 				(params.operation && !["start", "cancel"].includes(params.operation)) ||
-				(params.operation === "cancel" && params.baseRef !== undefined) ||
+				(params.operation === "cancel" &&
+					(params.baseRef !== undefined || params.brief !== undefined)) ||
 				(params.operation !== "cancel" && params.runId !== undefined) ||
 				(params.runId !== undefined &&
 					(typeof params.runId !== "string" ||
@@ -168,6 +195,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 				ctx,
 				state,
 				baseRef,
+				brief: params.brief,
 				origin: "tool",
 				signal,
 			});

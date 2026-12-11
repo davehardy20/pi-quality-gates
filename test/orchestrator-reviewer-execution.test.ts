@@ -8,6 +8,10 @@ import {
 } from "../src/pr-gate/orchestrator-reviewer-execution.js";
 import { createPassTokenStore } from "../src/pr-gate/pass-token-store.js";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
+import {
+	buildReviewBrief,
+	REVIEW_BRIEF_BYTES,
+} from "../src/pr-gate/review-brief.js";
 import type { ReviewerAttemptInput } from "../src/pr-gate/reviewer.js";
 import {
 	formatTestExecutionPlan,
@@ -68,6 +72,52 @@ function passReport(): string {
 }
 
 describe("createOrchestratorReviewerExecution", () => {
+	it("relays a maximum byte-sized owner brief completely outside legacy task truncation", async () => {
+		const sendUserMessage = vi.fn();
+		const bridge = createOrchestratorReviewerExecution({
+			getActiveTools: () => ["orchestrate"],
+			sendUserMessage,
+		});
+		const value = {
+			version: 1,
+			task: "t".repeat(8192),
+			acceptanceCriteria: Array(15).fill("c".repeat(512)),
+			constraints: ["x"],
+		};
+		const initial = buildReviewBrief([], value);
+		value.constraints = [
+			"x".repeat(1 + REVIEW_BRIEF_BYTES - initial.byteLength),
+		];
+		const reviewBrief = buildReviewBrief([], value);
+		expect(reviewBrief.byteLength).toBe(REVIEW_BRIEF_BYTES);
+		const pending = bridge.reviewerExecution.runAttempt({
+			...makeAttemptInput(),
+			reviewBrief,
+		});
+		const instruction = String(sendUserMessage.mock.calls[0]?.[0]);
+		expect(instruction).toContain(reviewBrief.json);
+		expect(instruction).not.toContain("[truncated");
+		bridge.dispose();
+		await pending;
+	});
+	it("refuses the complete brief relay before dispatch when it exceeds the prompt budget", async () => {
+		const sendUserMessage = vi.fn();
+		const bridge = createOrchestratorReviewerExecution({
+			getActiveTools: () => ["orchestrate"],
+			sendUserMessage,
+		});
+		const input = makeAttemptInput();
+		input.reviewBrief = buildReviewBrief([], {
+			version: 1,
+			task: "t".repeat(8192),
+		});
+		input.config.maxReviewerPromptChars = 2000;
+		const result = await bridge.reviewerExecution.runAttempt(input);
+		expect(result.promptBudgetExceeded).toBe(true);
+		expect(sendUserMessage).not.toHaveBeenCalled();
+		bridge.dispose();
+	});
+
 	it("refuses policy-bound review without trusted model selection support", async () => {
 		const sendUserMessage = vi.fn();
 		const bridge = createOrchestratorReviewerExecution({
