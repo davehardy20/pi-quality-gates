@@ -18,7 +18,11 @@ import {
 	type OverflowLedger,
 	type OverflowLedgerHead,
 } from "./overflow-ledger.js";
-import { createLinterPipeline, type LinterPipeline } from "./pipeline.js";
+import {
+	createLinterPipeline,
+	isBuiltInIgnoredAgentArtifact,
+	type LinterPipeline,
+} from "./pipeline.js";
 import { retainFileReport } from "./report-builder.js";
 import {
 	buildSummaryFirstLintMessage,
@@ -1454,7 +1458,9 @@ export function createLinterOrchestrator(
 		ctx?: ExtensionContext,
 	): Promise<void> {
 		const root = resolve(ctx?.cwd || cwd());
-		const filePaths = detectModifiedFilesFromToolEvent(event, root);
+		const filePaths = detectModifiedFilesFromToolEvent(event, root).filter(
+			(file) => !isBuiltInIgnoredAgentArtifact(file),
+		);
 		let transition = initializing;
 		if (ctx?.cwd && root !== cwd() && transition?.root !== root) {
 			const operation = initialize(ctx);
@@ -1506,6 +1512,9 @@ export function createLinterOrchestrator(
 				state.pendingToolFiles.get(event.toolCallId) ?? priorFiles ?? [];
 			state.pendingToolFiles.delete(event.toolCallId);
 		}
+		filePaths = filePaths.filter(
+			(file) => !isBuiltInIgnoredAgentArtifact(file),
+		);
 		for (const file of filePaths) invalidate(file);
 		if (event.isError || filePaths.length === 0) return;
 

@@ -286,6 +286,24 @@ describe("post-turn linter state transitions", () => {
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
+	it("excludes built-in ignored plan artifacts before creating overflow obligations", async () => {
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+		});
+		const ignored = Array.from(
+			{ length: 1001 },
+			(_, i) => `/repo/agent/plans/plan-${i}.md`,
+		);
+		await f.queue([...ignored, a]);
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[0]?.[0]).toEqual([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("drains a 1001-path event in bounded batches without an intermediate clean status", async () => {
 		vi.useFakeTimers();
 		const files = Array.from(

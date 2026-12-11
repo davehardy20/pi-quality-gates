@@ -199,7 +199,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 5. Signature dedup prevents re-reporting identical findings.
 6. LSP adapter always runs after extension adapters and receives all filtered files; its failed coverage is retained even when another validator is clean.
 7. Sidecar files written atomically with `mode: 0o600`; secrets always redacted.
-8. Built-in ignored artifacts (`agent/plans/*.md`) are never linted.
+8. Built-in ignored plan artifacts are excluded before queueing and are never linted.
 
 ## Common failure modes
 
