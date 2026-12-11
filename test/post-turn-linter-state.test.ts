@@ -935,6 +935,264 @@ describe("post-turn linter state transitions", () => {
 		},
 	);
 
+	it.each(["tool-event", "late-finalization"])(
+		"retains concurrent small events during the first overflow write (%s)",
+		async (phase) => {
+			vi.useFakeTimers();
+			const store = queueLedger();
+			let entered!: () => void;
+			let release!: () => void;
+			let first = true;
+			let seed = true;
+			let mtimeMs = 1;
+			const entering = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const ledger: OverflowLedger = {
+				...store,
+				ingest: async (...args) => {
+					if (first) {
+						first = false;
+						entered();
+						await gate;
+					}
+					return store.ingest(...args);
+				},
+			};
+			const files = Array.from(
+				{ length: 1001 },
+				(_, i) => `/repo/concurrent-${i}.ts`,
+			);
+			const f = await fixture(
+				async (paths) => {
+					if (phase === "late-finalization" && seed) {
+						seed = false;
+						await f.queue(files.slice(1));
+						mtimeMs++;
+					}
+					return clean(paths);
+				},
+				0,
+				{
+					cwd: "/repo",
+					overflowLedger: ledger,
+					stat: () => ({ mtimeMs, size: 1 }),
+				},
+			);
+			const writing =
+				phase === "tool-event" ? f.queue(files) : f.turn([files[0]]);
+			await entering;
+			const small = f.queue([b]);
+			release();
+			await Promise.all([writing, small]);
+			expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1002);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			for (
+				let attempt = 0;
+				attempt < 3 && f.orchestrator.getStateSnapshot().overflow;
+				attempt++
+			)
+				await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			expect(
+				new Set(f.runChecks.mock.calls.flatMap(([paths]) => paths)),
+			).toEqual(new Set([...files, b]));
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
+	it("holds the manual run slot while loading a retry chunk", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let entered!: () => void;
+		let release!: () => void;
+		let retrying = false;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			next: async (...args) => {
+				if (args[1] && retrying) {
+					entered();
+					await gate;
+				}
+				return store.next(...args);
+			},
+		};
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: ledger,
+		});
+		await f.queue(
+			Array.from({ length: 1001 }, (_, i) => `/repo/retry-${i}.ts`),
+		);
+		retrying = true;
+		const first = f.manual("--retry-overflow --no-fix");
+		await entering;
+		const second = f.manual(`${a} --no-fix`);
+		release();
+		await Promise.all([first, second]);
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it.each(["abort", "held", "late-success", "late-failure"])(
+		"cancels recovery before lifecycle drain and rejects stale command continuation (%s)",
+		async (mode) => {
+			vi.useFakeTimers();
+			const store = queueLedger();
+			let entered!: () => void;
+			let release!: () => void;
+			let signal!: AbortSignal;
+			const entering = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const ledger: OverflowLedger = {
+				...store,
+				recover: async (...args) => {
+					const recoverySignal = args[4];
+					if (!recoverySignal) throw new Error("Missing owned recovery signal");
+					signal = recoverySignal;
+					entered();
+					if (mode === "abort")
+						await Promise.race([
+							gate,
+							new Promise<never>((_, reject) =>
+								signal.addEventListener(
+									"abort",
+									() => reject(new Error("owned recovery aborted")),
+									{ once: true },
+								),
+							),
+						]);
+					else await gate;
+					if (mode === "late-failure")
+						throw new Error("stale recovery failure");
+					return args[0];
+				},
+			};
+			const f = await fixture(async (paths) => clean(paths), 0, {
+				cwd: "/repo",
+				overflowLedger: ledger,
+			});
+			await f.queue(
+				Array.from({ length: 1001 }, (_, i) => `/repo/recovery-${i}.ts`),
+			);
+			const recovering = f.manual("--recover-overflow=/owned.jsonl --no-fix");
+			await entering;
+			if (mode === "late-success") f.ctx.cwd = "/other";
+			const resetting = f.orchestrator.initialize(f.ctx as never);
+			try {
+				expect(signal.aborted).toBe(true);
+				if (mode === "held") {
+					await vi.advanceTimersByTimeAsync(1501);
+					await resetting;
+					expect(f.roots).toHaveLength(1);
+				}
+			} finally {
+				release();
+			}
+			await Promise.all([recovering, resetting]);
+			await vi.waitFor(() => expect(f.roots).toHaveLength(2));
+			expect(f.runChecks).not.toHaveBeenCalled();
+			expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(
+				mode === "late-success" ? undefined : 1001,
+			);
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
+	it.each([false, true])(
+		"persists handed-off overflow before shutting down an active validator (held: %s)",
+		async (held) => {
+			vi.useFakeTimers();
+			const store = queueLedger();
+			let entered!: () => void;
+			let releaseWrite!: () => void;
+			let releaseRun!: () => void;
+			let closed!: () => void;
+			const entering = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const writeGate = new Promise<void>((resolve) => {
+				releaseWrite = resolve;
+			});
+			const runGate = new Promise<void>((resolve) => {
+				releaseRun = resolve;
+			});
+			const closing = new Promise<void>((resolve) => {
+				closed = resolve;
+			});
+			let first = true;
+			const ledger: OverflowLedger = {
+				...store,
+				ingest: async (...args) => {
+					entered();
+					await writeGate;
+					return store.ingest(...args);
+				},
+			};
+			const f = await fixture(
+				async (paths) => {
+					if (first) {
+						first = false;
+						await runGate;
+					}
+					return clean(paths);
+				},
+				0,
+				{ cwd: "/repo", overflowLedger: ledger },
+			);
+			Object.assign(f.ctx, {
+				hasUI: true,
+				ui: {
+					notify: () => {},
+					setStatus: (_key: string, text: string) => {
+						if (!text) closed();
+					},
+				},
+			});
+			const running = f.turn([a]);
+			await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+			const files = Array.from(
+				{ length: 1001 },
+				(_, i) => `/repo/shutdown-${i}.ts`,
+			);
+			const writing = f.queue(files);
+			await entering;
+			const stopping = f.orchestrator.shutdown(f.ctx as never);
+			if (held) {
+				await vi.advanceTimersByTimeAsync(1501);
+				await stopping;
+			}
+			releaseRun();
+			releaseWrite();
+			await Promise.all([running, writing, stopping, closing]);
+			await f.orchestrator.initialize(f.ctx as never);
+			expect(f.orchestrator.getStateSnapshot().overflow).toMatchObject({
+				remaining: 1001,
+				ready: 1001,
+			});
+			expect(f.orchestrator.getStateSnapshot().overflow?.error).toBeUndefined();
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
 	it("settles queued persistence before installing a replacement context root", async () => {
 		vi.useFakeTimers();
 		const store = queueLedger();

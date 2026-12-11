@@ -454,6 +454,17 @@ export function createLinterOrchestrator(
 		overflowTail = next;
 		return next;
 	}
+	async function queueIngestOperation(
+		operation: () => Promise<void>,
+	): Promise<void> {
+		const expected = generation;
+		pendingOverflowIngests++;
+		try {
+			await queueOperation(operation);
+		} finally {
+			if (generation === expected) pendingOverflowIngests--;
+		}
+	}
 	function coverageStatus(ctx: ExtensionContext): void {
 		if (!overflowHead) return;
 		safeSetStatus(ctx, "post-turn-linter: incomplete coverage");
@@ -500,6 +511,7 @@ export function createLinterOrchestrator(
 	type InitializationIntent = {
 		root: string;
 		generation: number;
+		shutdown?: true;
 		completed: boolean;
 		held: boolean;
 		carriedPending: Map<string, string[]>;
@@ -511,6 +523,7 @@ export function createLinterOrchestrator(
 		root: string,
 		intent: InitializationIntent,
 	): Promise<boolean> {
+		if (intent.shutdown) return false;
 		await intent.ready;
 		return (
 			intent.completed &&
@@ -785,7 +798,7 @@ export function createLinterOrchestrator(
 				reportMode: state.reportMode,
 			};
 		}
-		if (state.shutDown || generation !== runGeneration) return;
+		if (state.shutDown || initializing || generation !== runGeneration) return;
 		finalization = completion;
 
 		const racedProject = result.projectValidations?.some(
@@ -978,7 +991,7 @@ export function createLinterOrchestrator(
 					projects: [...projects.values()],
 				});
 			}
-			await queueOperation(async () => {
+			await queueIngestOperation(async () => {
 				if (
 					overflowHead ||
 					epochIds.length > 0 ||
@@ -1263,7 +1276,7 @@ export function createLinterOrchestrator(
 				completed: false,
 				held: false,
 				carriedPending: new Map(
-					preservePending
+					preservePending && !initializing
 						? [...pendingRoots].flatMap(([id, pending]) => {
 								const files = state.pendingToolFiles.get(id);
 								return files &&
@@ -1298,16 +1311,28 @@ export function createLinterOrchestrator(
 		ctx: ExtensionContext,
 		intent: InitializationIntent,
 	): Promise<void> {
-		// Finalization may append more writes after the current tail settles.
-		// Await its publication and a stable tail before changing authority.
-		// New callbacks await this exact initialization intent.
+		// Recovery owns the queue tail, so abort it before waiting on that tail.
+		// Keep authority intact until handed-off writes and publication settle.
+		intent.generation = generation;
+		cancelDeferredLint();
+		const finishing = finalization;
+		if (
+			!finishing &&
+			!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))
+		) {
+			intent.held = true;
+			return;
+		}
 		await settleOverflowFinalization();
 		if (initializing !== intent) return;
 		const initGeneration = ++generation;
 		intent.generation = initGeneration;
 		state.shutDown = true;
 		cancelDeferredLint();
-		if (!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))) {
+		if (
+			finishing &&
+			!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))
+		) {
 			intent.held = true;
 			return;
 		}
@@ -1477,18 +1502,56 @@ export function createLinterOrchestrator(
 		await initialize(ctx, undefined, false);
 	}
 
-	async function shutdown(ctx: ExtensionContext): Promise<void> {
-		// A running validator must still be cancelled synchronously. Once its
-		// pipeline has settled, let durable finalization publish before reset.
-		if (!activeRun) await settleOverflowFinalization();
-		state.shutDown = true;
-		const intent = initializing;
-		initializing = null;
-		intent?.carriedPending.clear();
-		intent?.release();
-		generation += 1;
+	async function shutdown(
+		ctx: ExtensionContext,
+		intent?: InitializationIntent,
+	): Promise<void> {
+		if (!intent) {
+			let release!: () => void;
+			const ready = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			intent = {
+				root: cwd(),
+				generation,
+				shutdown: true,
+				completed: false,
+				held: false,
+				carriedPending: new Map(),
+				ready,
+				release,
+			};
+			const prior = initializing;
+			initializing = intent;
+			prior?.carriedPending.clear();
+			prior?.release();
+		}
+		if (initializing !== intent) return;
+		const closing = intent;
 		cancelDeferredLint();
-		if (!(await cancelActiveRun(ctx, () => shutdown(ctx)))) return;
+		const finishing = finalization;
+		if (
+			!finishing &&
+			!(await cancelActiveRun(ctx, () => shutdown(ctx, closing)))
+		) {
+			closing.held = true;
+			return;
+		}
+		await settleOverflowFinalization();
+		if (initializing !== closing) return;
+		if (
+			finishing &&
+			!(await cancelActiveRun(ctx, () => shutdown(ctx, closing)))
+		) {
+			closing.held = true;
+			return;
+		}
+		if (initializing !== closing) return;
+		state.shutDown = true;
+		initializing = null;
+		closing.carriedPending.clear();
+		closing.release();
+		generation += 1;
 		unresolved.clear();
 		state.modifiedFiles.clear();
 		state.pendingToolFiles.clear();
@@ -1571,13 +1634,17 @@ export function createLinterOrchestrator(
 			queued.add(file);
 			if (queued.size > MAX_MODIFIED_FILES) break;
 		}
-		if (overflowHead || queued.size > MAX_MODIFIED_FILES) {
+		if (
+			overflowHead ||
+			pendingOverflowIngests > 0 ||
+			queued.size > MAX_MODIFIED_FILES
+		) {
 			const expected = generation;
-			const prior = [...state.modifiedFiles];
 			pendingOverflowIngests++;
 			try {
 				await queueOperation(async () => {
 					const hadHead = !!overflowHead;
+					const prior = hadHead ? [] : [...state.modifiedFiles];
 					function* paths() {
 						if (!hadHead) yield* prior;
 						yield* filePaths;
@@ -1691,6 +1758,7 @@ export function createLinterOrchestrator(
 					return;
 				}
 
+				const commandGeneration = generation;
 				const rawArgs = (args || "").trim();
 				const shouldTriggerFixTurn = !rawArgs.includes("--no-fix");
 				const parts = tokenizeArgs(rawArgs);
@@ -1727,6 +1795,13 @@ export function createLinterOrchestrator(
 								await refreshOverflow(ctx, true);
 						});
 					} catch {
+						if (
+							generation !== expected ||
+							initializing ||
+							state.shutDown ||
+							root !== cwd()
+						)
+							return;
 						safeNotify(
 							ctx,
 							"Overflow recovery refused; the original coverage barrier remains. Check the complete manifest and private storage.",
@@ -1738,8 +1813,29 @@ export function createLinterOrchestrator(
 						if (generation === expected) state.runInProgress = false;
 					}
 				}
-				if (parts.includes("--retry-overflow") && overflowHead)
-					await queueOperation(() => refreshOverflow(ctx, true));
+				if (
+					generation !== commandGeneration ||
+					initializing ||
+					state.shutDown ||
+					root !== cwd()
+				)
+					return;
+				if (parts.includes("--retry-overflow") && overflowHead) {
+					const expected = generation;
+					state.runInProgress = true;
+					try {
+						await queueOperation(() => refreshOverflow(ctx, true));
+					} finally {
+						if (generation === expected) state.runInProgress = false;
+					}
+					if (
+						generation !== expected ||
+						initializing ||
+						state.shutDown ||
+						root !== cwd()
+					)
+						return;
+				}
 				const requestedFiles = parts
 					.filter((part) => !part.startsWith("--"))
 					.map((filePath) => normalizeFilePath(filePath, ctx.cwd || cwd()))
