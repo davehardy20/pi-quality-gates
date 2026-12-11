@@ -161,6 +161,26 @@ describe("bounded evaluation findings", () => {
 				).toBeUndefined();
 			}
 	});
+	it("rejects unsupported severities/domains and redacts schemeless hosts or embedded owned roots", () => {
+		expect(
+			project([finding({ severity: "INFO" as Finding["severity"] })]).status,
+		).toBe("REFUSED_OUTPUT_BUDGET");
+		const value = project([finding()]);
+		expect(
+			parseEvaluationRecord({
+				...value,
+				findings: [{ ...value.findings[0], domain: "unknown" }],
+			}),
+		).toBeUndefined();
+		for (const issue of [
+			"private.example.invalid/review",
+			"prefix/private/owned/workspace/logic.mjs",
+		]) {
+			const result = project([finding({ issue })]);
+			expect(result.findings[0].issue).toBe("[REDACTED_UNSAFE_TEXT]");
+			expect(result.findings[0].needsAdjudication).toBe(true);
+		}
+	});
 	it("refuses whole records on count, UTF8 field and total-byte overflow", () => {
 		for (const findings of [
 			Array.from({ length: 33 }, () => finding()),

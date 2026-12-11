@@ -45,21 +45,71 @@ sidecar text. HEAD/source immutability and complete cleanup are required before
 publishing each record or starting the next case. A cleanup failure stops the
 batch with unknown ownership. A validation refusal is not a clean review.
 
-## Live quality evaluation
+## Private live tuning smoke
 
-Live execution and scoring are not activated by the fixture command. The
-remaining harness must compose the actual dispatcher, immutable execution,
-closed SDK worker and its private fixed-budget evaluation transport. Source,
-contract and independent safety review must precede exactly one buggy and one
-clean **tuning** case (`case-001`, `case-008`). Holdouts must remain unrun by the
-model during initial tuning. A local validation pass is not review-quality
-measurement, provider compatibility evidence or a PASS token.
+This repository-only command uses real provider credentials through the original
+Pi context and original model registry. After the source/SDK contracts and
+independent harness safety review have passed, run the explicitly chosen mode:
+
+```bash
+npm run test:evaluation-backend   # simulated HTTP/keys; zero real model requests
+npm run review:evaluation-smoke # exactly the two fixed tuning cases
+```
+
+Both commands build first. The live mode requires clean committed quality-gates
+and safe-tools checkouts, an already installed trusted toolchain and an eligible
+reviewer under the normal session policy. It selects that policy's first model
+once and pins it across `case-001` and `case-008`, with no fallback or second
+worker per case. Cases/models/limits cannot be supplied as command arguments.
+Holdouts remain unrun. The command never publishes; any PASS token belongs only
+to fresh fixture state and is cleared before projection.
+
+The outer Pi RPC session receives only a private start command, with no parent
+LLM turn, ambient extensions, MCP, context files or saved session. The normal
+package does not register these private commands. The actual dispatcher,
+immutable execution and closed SDK worker perform each review. Actual rendered
+system/task hashes, character and UTF-8 sizes are recorded before credentials:
+the ordinary task cap remains 100,000 characters and the private combined cap is
+100,000. The transport separately allows at most 20 selected fetch requests,
+128 KiB of serialized JSON per request and a requested completion ceiling of
+4096. A lower original model ceiling stays lower. No response body is inspected
+by the guard. Global-fetch observation is not complete network containment;
+records explicitly say so. Terminal-message usage is not aggregate billed cost,
+which remains UNKNOWN.
+
+Per-call validation budgets are 30 seconds; the computed review budget retains
+all required calls with 30-second overhead and a 180-second reviewer ceiling.
+TERM/KILL grace and Git/owned-directory cleanup take additional time. The CLI's
+outer ten-minute watchdog requests cancellation and waits for settlement; it
+does not force-kill an unsettled worker owner. The fixture source is verified
+after pending child close, SDK cleanup, assessment discard and immutable capture
+cleanup. Exact owner-created diagnostics and fixture roots are removed before
+projection or a successor. The safe-tools output directory is replaced only in
+the evaluator child's cloned environment, beneath that private diagnostics root.
+Transient diagnostics may be written, but are never read or projected.
+
+Foreign traffic, unconfirmed termination or cleanup failure stop the batch.
+Failed cleanup retains ownership and the outer process for diagnosis. A missing
+or proof-blocked report yields an incomplete record without recovering findings
+from a sidecar, private assessment or raw output. A returned ISSUES report can be
+complete quality data when native validation, scope, identities, deadlines and
+cleanup all pass. Publishing eligibility is a separate observation.
+
+The owner waits for process exit before emitting CLI output and checks public
+source/compiled digests before and after execution. Output carries commit/tree,
+aggregate source/compiled and fixed module/script hashes; these are observations,
+not loaded-image attestation. Fixed phase/refusal enums replace raw exceptions.
+Finding, case-envelope and whole-batch overflow refuse the whole affected record;
+no partial finding text is exported. All free-text redaction remains a bounded
+heuristic over synthetic fixture findings, with independent adjudication required.
+Two tuning cases cannot establish general review quality or a historical
+before/after improvement. Do not rerun a case to improve its score.
 
 The inert `review-evaluation-results.ts` module projects at most 32 findings
 into a strict 64 KiB record. It preserves only relative catalog paths, bounded
 text and explicit location/redaction uncertainty; it drops raw summaries, tool
 logs and private output. Any field, count or total-size overflow refuses the
-whole quality record. Only the later private owner can establish completion
+whole quality record. Only the private owner can establish completion
 from actual dispatch, native validation, capture, process and budget facts. A
 missing or proof-blocked report cannot become a clean result.
 
@@ -82,6 +132,7 @@ establish general precision or recall. These pure functions have no model,
 review-start, token or publication authority.
 
 Source: `src/pr-gate/review-evaluation-corpus.ts`,
-`src/pr-gate/review-evaluation-fixture.ts`,
-`scripts/reviewer-evaluation-run.mjs`,
-`test/review-evaluation-corpus.test.ts`.
+`review-evaluation-fixture.ts`, `review-evaluation-results.ts`,
+`review-evaluation-runner.ts`, `review-evaluation-owner.ts`;
+`scripts/reviewer-evaluation-{run,live,provenance,backend-check}.mjs`;
+`test/review-evaluation-{corpus,results,runner,capture-cleanup}.test.ts`.

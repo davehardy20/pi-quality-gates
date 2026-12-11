@@ -360,3 +360,13 @@ create a captured-material fact. `review-evaluation-capture-cleanup.test.ts`
 exercises real Git worktrees, early failures, eager discard, cancellation,
 unconfirmed close and locked-worktree cleanup failure. Normal reviewer capture
 and PASS-token authority are unchanged.
+
+`npm run test:evaluation-backend` is a separate owner contract after build. It
+uses fabricated credentials and simulated HTTP with real SDK/dispatcher/capture
+and actual safe validators; its output is contract evidence, never quality data.
+It exercises complete execution, missing native proof with retained-assessment
+cleanup, cancellation after dispatch, prompt-budget refusal before auth, bounded
+CLI refusal/provenance and RPC exit/held/malformed lifetimes. The ordinary Vitest
+suite covers private command and capability settlement without an installed SDK.
+See [Reviewer evaluation](review-evaluation.md) before choosing the separate
+live smoke command, which makes exactly two fixed tuning-case attempts.
