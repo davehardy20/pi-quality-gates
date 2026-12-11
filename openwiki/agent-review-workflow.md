@@ -189,6 +189,61 @@ exception. The test-execution section remains mandatory.
 
 On `session_shutdown`, the bridge cancels pending attempts, clears timers and request correlation, and the coordinator suppresses late UI/session messages. Reload therefore requires a fresh review.
 
+## Read the separate parent outcome
+
+Terminal command/tool details and `/pr-review-status` expose a bounded,
+parent-owned `outcomeVersion: 1`. It describes this local review decision:
+
+| Field | Meaning |
+| --- | --- |
+| `reviewStatus` | Parsed assessment, normalized to ISSUES for every WARNING/CRITICAL; absent or invalid assessment is CANNOT_REVIEW |
+| `validationStatus` | Reconciled native proof: PASS, completed FAIL, NOT_RUN, or parent-confirmed zero-call NOT_APPLICABLE |
+| `scopeStatus` | Captured material availability: COMPLETE, concretely PARTIAL, or UNKNOWN |
+| `publishEligible` | Existing local gate result; no new permission or GitHub/merge readiness claim |
+| `decisionSource` | Executed review, cached exact-HEAD token, or pre-dispatch refusal |
+
+Counts are null when no parseable assessment exists. Model-authored outcome
+JSON, verification claims, confidence, or pre-existing labels cannot overwrite
+these fields or erase a blocking finding. Scope describes available captured
+material, not proof the reviewer read or understood it. Required validation
+cannot be inferred from the Markdown Test execution section.
+
+A known zero-call plan stays NOT_APPLICABLE even if later analysis fails.
+The legacy zero-plan orchestrator has UNKNOWN captured scope and a fixed reason;
+this observation does not introduce a new gate. A cached token does not rerun
+review. Its original outcome is reused only for the exact token object; absent
+origin evidence, assessment/counts/validation/scope remain unknown while the
+existing token decision is preserved. A new token cannot borrow old evidence.
+
+For the host SDK bridge, a parseable, confirmed terminal assessment survives a
+validation-only failure as separate observations. The gate stays blocked and
+retains no PASS token. A bounded preview explains the assessment and validation
+failure; the full once-redacted terminal text is retained in an owner-private
+assessment-only sidecar (up to 262,144 UTF-8 bytes), with digest metadata.
+It contains no system prompt, extra transport data, stderr, tool output or
+earlier/retry turns. The outcome exposes only a present/digest fact. Cancellation,
+timeout or shutdown discards this retention before releasing review ownership; failed
+cleanup retains the slot. A partial assessment write also retains ownership when
+its cleanup fails: only the writer can issue the cleanup capability, and the
+coordinator awaits it before releasing the slot. Session shutdown also awaits
+that run completion and retained-assessment discard, suppressing terminal
+delivery; failed cleanup keeps the capability and a fixed cleanup-pending state. An error path alone cannot
+authorize deletion or advertise a complete assessment. Nothing is reparsed from a sidecar to grant authority.
+
+The current orchestrator adapter does not supply a selected terminal-assistant
+fact equivalent to the SDK supervisor. Assessment retention after proof failure
+is therefore unavailable there in v1; it reports unknown assessment honestly.
+Normal parseable legacy reports remain readable, and required validation still
+needs the existing trusted adapter/proof. Unsupported paths fabricate no facts.
+
+The review protocol reads complete changed human-authored code, traces affected
+behavior across callers/consumers and lifecycle boundaries, then challenges
+candidate defects against guards and counterevidence. Findings explain trigger,
+reachability, impact, introduction/worsening and verification. Root causes are
+deduplicated. Severity measures impact; evidence confidence is separate. Style
+and unrelated pre-existing issues stay advisory unless materially worsened or
+contrary to an explicit requirement.
+
 ## Retained safety boundaries
 
 These are the boundaries the package enforces **regardless of whether the review

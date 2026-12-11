@@ -49,10 +49,10 @@ hallucinated `bash` call. It then returns a fixed report through the real SDK's
 stream/event lifecycle and checks successful worker completion and the exact
 reported SDK version. A poison project extension and discarded safe-tools
 lifecycle hook detect ambient loading. No real safe command, provider request or
-PASS-token stamping occurs. The worker contract also passes real SDK events through the production parent
-supervisor, checks exact selected-terminal provenance and private sidecar
-round-trips for failed/missing proof, and tests the inactive outcome projection.
-Live provider/installed-extension smoke tests remain
+PASS-token stamping occurs. The worker contract passes real SDK events through
+the production parent supervisor, checks selected-terminal provenance, private
+assessment round-trips for failed/missing proof, and separate assessment and
+PASS/FAIL/NOT_RUN native status. Live provider/installed-extension smoke tests remain
 separate; the held startup harness remains unchanged.
 
 ## Framework
@@ -282,6 +282,19 @@ Node phases and no-tool retry against the actual selected SDK. See
 [required validation proof](required-validation-proof.md) for the trust boundary
 and bounds. Inert adapter tests do not prove an external runtime implements v1.
 
+### Outcome and assessment lifecycle regressions
+
+`review-outcome.test.ts` covers native-proof status, blocking counts, honest
+scope/identity and exact-token/state cache binding. `review-observations.test.ts`
+checks the selected-terminal lifecycle predicate, UTF-8 cap, once-redacted exact
+bytes and private file permissions/digests. `review-assessment-retention.test.ts`
+combines PASS/ISSUES assessments with native FAIL/NOT_RUN, checks complete tails
+beyond the UI preview, and proves raw/stderr/overflow paths cannot restore an
+assessment. `review-coordinator-retention.test.ts` exercises cancellation between
+dispatch and delivery, shutdown disposal and failed-cleanup slot ownership.
+SDK launcher/worker tests cover wrong identity, earlier/final messages and byte
+bounds; actual installed-SDK contracts remain separate from fabricated fixtures.
+
 ### Closed terminal supervision
 
 The SDK supervisor accepts one successful selected terminal assistant answer,
@@ -291,7 +304,7 @@ multiple terminal answers or byte overflow. Private assessment facts are bound
 to their exact immutable producer object; structural copies cannot establish
 redaction provenance at the assessment writer. These facts grant no token.
 
-The private outcome helpers and assessment-only writer remain disconnected from
-production dispatch in this prerequisite. Proof-blocked report retention,
-structured terminal outcomes and cache observations activate separately. Their
-contracts are covered by data-only fixtures, not claims of live model quality.
+Production dispatch projects these private facts into non-authorizing outcomes;
+see [the outcome workflow](agent-review-workflow.md#read-the-separate-parent-outcome).
+The host path retains proof-blocked supervised assessments privately; unsupported
+orchestrator terminal provenance remains unavailable in v1.

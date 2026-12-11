@@ -28,6 +28,31 @@ import type { ReviewReport } from "../src/shared/review-types.js";
 import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
 describe("parseReviewReport", () => {
+	it("reads optional finding explanations without lowering severity or changing legacy reports", () => {
+		const value =
+			"## Review Report\nSTATUS: PASS\nCONFIDENCE: HIGH\n### Findings\n#### [WARNING] Reachable defect\n- **File:** a.ts:1\n- **Category:** correctness\n- **Trigger:** Cancel during await\n- **Execution path:** Entry to completion callback\n- **Impact:** Late approval\n- **Introduction:** Changed callback\n- **Counterevidence:** Existing guard checked only at startup\n- **Verification:** Bounded source proof\n- **Evidence confidence:** LOW\n- **Root cause:** Missing final cancellation guard\n### Summary\nfixture";
+		const parsed = parseReviewReport(value);
+		expect(parsed?.findings[0]).toMatchObject({
+			severity: "WARNING",
+			trigger: "Cancel during await",
+			executionPath: "Entry to completion callback",
+			impact: "Late approval",
+			introduction: "Changed callback",
+			counterevidence: "Existing guard checked only at startup",
+			verification: "Bounded source proof",
+			evidenceConfidence: "LOW",
+			rootCause: "Missing final cancellation guard",
+		});
+		expect(
+			parseReviewReport(
+				value.replace(
+					"**Evidence confidence:** LOW",
+					"**Evidence confidence:** UNKNOWN",
+				),
+			)?.findings[0].evidenceConfidence,
+		).toBeUndefined();
+	});
+
 	it("parses a well-formed review report", () => {
 		const output = [
 			"## Review Report",

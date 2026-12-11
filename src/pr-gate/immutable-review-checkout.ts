@@ -19,6 +19,7 @@ import {
 	type ReviewDeadline,
 } from "../shared/review-deadline.js";
 import { createValidationManifest } from "./required-validation.js";
+import { CAPTURED_MATERIAL } from "./review-observations.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
 import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
 
@@ -390,6 +391,8 @@ export function createImmutableReviewerExecution(
 				| Awaited<ReturnType<typeof createImmutableReviewCheckout>>
 				| undefined;
 			let result: ReviewerResult;
+			const materialTruncated = input.diffCoverage?.truncated === true;
+			let integrityConfirmed = false;
 			try {
 				checkout = await createImmutableReviewCheckout(
 					input.cwd,
@@ -462,6 +465,7 @@ export function createImmutableReviewerExecution(
 					};
 				}
 				await checkout.assertUnchanged();
+				integrityConfirmed = true;
 			} catch (error) {
 				result = unavailable(
 					`Immutable review refused: ${error instanceof Error ? error.message : "checkout failure"}`,
@@ -476,7 +480,23 @@ export function createImmutableReviewerExecution(
 					);
 				}
 			}
-			return result;
+			return integrityConfirmed &&
+				!input.signal?.aborted &&
+				deadline.remainingMs() > 0 &&
+				input.runId &&
+				input.headSha
+				? {
+						...result,
+						[CAPTURED_MATERIAL]: Object.freeze({
+							runId: input.runId,
+							headSha: input.headSha,
+							captureConfirmed: true as const,
+							integrityConfirmed: true as const,
+							cleanupConfirmed: true as const,
+							materialTruncated,
+						}),
+					}
+				: result;
 		},
 	};
 }

@@ -31,6 +31,7 @@ import {
 import { createPrGateState } from "../src/pr-gate/index.js";
 import { PR_REVIEW_CONFIG } from "../src/pr-gate/pr-review-config.js";
 import { createReviewCoordinator } from "../src/pr-gate/review-coordinator.js";
+import { CAPTURED_MATERIAL } from "../src/pr-gate/review-observations.js";
 import {
 	checkReviewerPromptBudget,
 	type ReviewerAttemptInput,
@@ -273,6 +274,44 @@ describe("bounded dependency file writes", () => {
 });
 
 describe("captured review checkout", () => {
+	it.each([false, true])(
+		"records only confirmed owned material after integrity and cleanup (truncated=%s)",
+		async (truncated) => {
+			const f = fixture();
+			let captured = "";
+			const runId = "11111111-1111-4111-8111-111111111111";
+			const result = await createImmutableReviewerExecution({
+				runAttempt: async (input) => {
+					captured = input.cwd;
+					return pass;
+				},
+			}).runAttempt({
+				runId,
+				headSha: f.sha,
+				cwd: f.cwd,
+				task: "fixture",
+				files: ["source.ts"],
+				diff: "diff",
+				diffCoverage: {
+					truncated,
+					omittedLines: truncated ? 1 : 0,
+					maxLines: 100,
+				},
+				config: PR_REVIEW_CONFIG,
+			});
+			expect(existsSync(captured)).toBe(false);
+			expect(result[CAPTURED_MATERIAL]).toEqual({
+				runId,
+				headSha: f.sha,
+				captureConfirmed: true,
+				integrityConfirmed: true,
+				cleanupConfirmed: true,
+				materialTruncated: truncated,
+			});
+			expect(Object.isFrozen(result[CAPTURED_MATERIAL])).toBe(true);
+		},
+	);
+
 	it("preserves literal prompt evidence across the captured-checkout boundary", async () => {
 		const f = fixture();
 		const literal =

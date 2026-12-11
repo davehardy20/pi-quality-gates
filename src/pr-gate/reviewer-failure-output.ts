@@ -111,9 +111,23 @@ export interface AssessmentSidecar {
 	readonly directory: string;
 	discard(): Promise<void>;
 }
+const partialAssessmentCleanup = new WeakMap<
+	object,
+	{ discard(): Promise<void> }
+>();
+
+/** Only an error minted after this writer created a private destination owns cleanup.
+ * A structural error or retainedDirectory string never authorizes deletion. */
+export function getPartialAssessmentCleanup(error: unknown) {
+	return error !== null && typeof error === "object"
+		? partialAssessmentCleanup.get(error)
+		: undefined;
+}
+
 export async function writeReviewerAssessment(
 	assessment: TerminalAssessment,
 	failureDirectory?: string,
+	deps: { openFile?: typeof open; remove?: typeof rm } = {},
 ): Promise<AssessmentSidecar> {
 	let directory: string | undefined;
 	try {
@@ -138,7 +152,7 @@ export async function writeReviewerAssessment(
 			["assessment.md", text],
 			["assessment.json", metadata],
 		]) {
-			const file = await open(
+			const file = await (deps.openFile ?? open)(
 				join(directory, name),
 				constants.O_WRONLY |
 					constants.O_CREAT |
@@ -155,17 +169,29 @@ export async function writeReviewerAssessment(
 		const owned = directory;
 		return Object.freeze({
 			directory: owned,
-			discard: () => rm(owned, { recursive: true, force: true }),
+			discard: () =>
+				(deps.remove ?? rm)(owned, { recursive: true, force: true }),
 		});
 	} catch {
 		if (directory) {
 			try {
-				await rm(directory, { recursive: true, force: true });
+				await (deps.remove ?? rm)(directory, { recursive: true, force: true });
 				directory = undefined;
 			} catch {
 				/* private partial destination remains owned */
 			}
 		}
-		throw new ReviewerFailureOutputError(directory);
+		const error = new ReviewerFailureOutputError(directory);
+		if (directory) {
+			const owned = directory;
+			partialAssessmentCleanup.set(
+				error,
+				Object.freeze({
+					discard: () =>
+						(deps.remove ?? rm)(owned, { recursive: true, force: true }),
+				}),
+			);
+		}
+		throw error;
 	}
 }

@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import prGateExtension from "../src/pr-gate/index.js";
+import type { PrReviewDispatchInput } from "../src/pr-gate/pr-review-dispatch.js";
 import { createReviewerRuntimeReceipt } from "../src/pr-gate/reviewer-runtime-receipt.js";
 import { runtimeResultFixture } from "./runtime-receipt-fixtures.js";
 
@@ -116,6 +117,9 @@ describe("pr-gate command registration", () => {
 		await commands
 			.get("pr-review-brief")
 			?.handler('{"version":2,"task":"secret"}', createMockContext());
+		await commands
+			.get("pr-review-brief")
+			?.handler("x".repeat(16 * 1024 + 1), createMockContext());
 		expect(pi.appendEntry).toHaveBeenCalledTimes(2);
 		expect(messages.at(-1)?.content).toContain("refused");
 		expect(dispatch).not.toHaveBeenCalled();
@@ -418,6 +422,58 @@ describe("pr-gate command registration", () => {
 });
 
 describe("pr-gate session shutdown", () => {
+	it("cancels the orchestrator and clears tokens before awaiting coordinator cleanup", async () => {
+		const { pi, commands, handlers, messages } = createMockPi();
+		let input: PrReviewDispatchInput | undefined;
+		let resolveDispatch: (value: unknown) => void = () => {};
+		const orchesDispose = vi.fn(() =>
+			resolveDispatch({
+				report: null,
+				stamped: false,
+				escalated: false,
+				blocked: true,
+				message: "cancelled",
+			}),
+		);
+		prGateExtension(pi, {
+			reviewerBridgeMode: "orchestrator",
+			resolveHeadSha: () => "a".repeat(40),
+			createOrchestratorReviewerExecution: () => ({
+				reviewerExecution: {
+					runAttempt: async () => {
+						throw new Error("Unused fixture port");
+					},
+				},
+				handleToolResult: () => false,
+				pendingCount: () => 0,
+				getStatus: () => ({ pending: [], lastDiagnostic: null }),
+				dispose: orchesDispose,
+			}),
+			createPrReviewDispatch: () =>
+				({
+					dispatch: async (value: PrReviewDispatchInput) => {
+						input = value;
+						value.state.tokens.stampPass({
+							sha: "b".repeat(40),
+							passedAt: 1,
+							reportStatus: "PASS",
+						});
+						return new Promise((resolve) => {
+							resolveDispatch = resolve;
+						});
+					},
+				}) as never,
+		});
+		await commands.get("pr-review")?.handler("", createMockContext());
+		const count = messages.length;
+		const shutdown = handlers.get("session_shutdown")?.();
+		expect(orchesDispose).toHaveBeenCalledOnce();
+		expect(input?.signal?.aborted).toBe(true);
+		expect(input?.state.tokens.size).toBe(0);
+		await shutdown;
+		expect(messages).toHaveLength(count);
+	});
+
 	it("registers cleanup and suppresses late review completion delivery", async () => {
 		const { pi, commands, messages, handlers } = createMockPi();
 		let resolveDispatch: (value: unknown) => void = () => {};
@@ -435,7 +491,7 @@ describe("pr-gate session shutdown", () => {
 		expect(dispatch).toHaveBeenCalledTimes(1);
 		const messageCountBeforeShutdown = messages.length;
 
-		await handlers.get("session_shutdown")?.();
+		const shutdown = handlers.get("session_shutdown")?.();
 		resolveDispatch({
 			report: null,
 			stamped: false,
@@ -443,7 +499,7 @@ describe("pr-gate session shutdown", () => {
 			blocked: true,
 			message: "late completion must not be delivered",
 		});
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await shutdown;
 
 		expect(messages).toHaveLength(messageCountBeforeShutdown);
 		expect(messages.some((m) => m.content?.includes("late completion"))).toBe(

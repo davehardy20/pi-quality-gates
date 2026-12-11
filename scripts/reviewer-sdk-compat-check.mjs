@@ -283,11 +283,6 @@ import assert from "node:assert/strict";
 				assert.equal(candidate?.text, report);
 				assert.equal(candidate?.report.status, "PASS");
 			}
-			assert.equal(
-				result.code,
-				scenario.status && !scenario.kind ? 1 : 0,
-				result.stderr,
-			);
 			assert.ok(!result.stdout.includes(key));
 			assert.ok(!result.stderr.includes(key));
 			const events = result.stdout

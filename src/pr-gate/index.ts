@@ -1,4 +1,13 @@
-import { parseReviewBrief, REVIEW_BRIEF_ENTRY } from "./review-brief.js";
+import {
+	parseReviewBrief,
+	REVIEW_BRIEF_BYTES,
+	REVIEW_BRIEF_ENTRY,
+} from "./review-brief.js";
+import {
+	OUTCOMES_BY_TOKEN,
+	type OutcomeRegistry,
+	type ReviewOutcome,
+} from "./review-outcome.js";
 /**
  * pr-gate extension entry — wires the push gate hook and /pr-review command
  * into a Pi extension.
@@ -88,7 +97,9 @@ export function resolveHeadSha(cwd: string): string {
 	}
 }
 
-export interface PrGateState {
+export interface PrGateState extends OutcomeRegistry {
+	/** Latest bounded local decision observations; never an authority source. */
+	lastReviewOutcome?: ReviewOutcome;
 	/** Latest completed SDK PASS observation; cleared on review start/reload. */
 	lastRuntimeReceipt?: ReviewerRuntimeReceipt;
 	tokens: PassTokenStore;
@@ -100,6 +111,7 @@ export function createPrGateState(
 ): PrGateState {
 	return {
 		tokens: createPassTokenStore(),
+		[OUTCOMES_BY_TOKEN]: new WeakMap(),
 		config: { ...DEFAULT_PR_GATE_CONFIG, ...config },
 	};
 }
@@ -189,6 +201,7 @@ function sendPrReviewStatus(
 			reviewState: reviewState ?? null,
 			lastDiagnostic: status?.lastDiagnostic ?? null,
 			runtimeReceipt: state.lastRuntimeReceipt ?? null,
+			outcome: state.lastReviewOutcome ?? null,
 		},
 	});
 }
@@ -221,6 +234,7 @@ export interface PrGateExtensionDeps {
 	createPrReviewDispatch?: typeof createPrReviewDispatch;
 	/** Inert test seams; never resolved from repository settings. */
 	createReviewerExecution?: typeof createReviewerExecution;
+	createOrchestratorReviewerExecution?: typeof createOrchestratorReviewerExecution;
 	createSdkReviewerLauncher?: typeof createSdkReviewerLauncher;
 	/** Override HEAD sha resolution (tests inject a fake without spawning git). */
 	resolveHeadSha?: (cwd: string) => string;
@@ -262,7 +276,10 @@ export default function prGateExtension(
 	const bridgeMode = resolveReviewerBridgeMode(deps.reviewerBridgeMode);
 	let orchestratorReviewer: OrchestratorReviewerExecutionBridge | undefined;
 	if (bridgeMode === "orchestrator") {
-		orchestratorReviewer = createOrchestratorReviewerExecution(pi, {
+		orchestratorReviewer = (
+			deps.createOrchestratorReviewerExecution ??
+			createOrchestratorReviewerExecution
+		)(pi, {
 			deadlineAdapter: deps.orchestratorDeadlineAdapter,
 			resolveHeadSha: () => resolveHead(process.cwd()),
 		});
@@ -308,9 +325,10 @@ export default function prGateExtension(
 	});
 
 	pi.on("session_shutdown", async () => {
-		coordinator.dispose();
+		const cleanup = coordinator.dispose();
 		orchestratorReviewer?.dispose();
 		state.tokens.clear();
+		await cleanup;
 	});
 
 	// Agent-callable custom tool over the SAME coordinator/state. Registered
@@ -338,6 +356,7 @@ export default function prGateExtension(
 					startedAt: result.startedAt ?? null,
 					runId: result.runId ?? null,
 					run: result.run ?? null,
+					outcome: result.outcome ?? null,
 				},
 			},
 			{ triggerTurn: false },
@@ -372,7 +391,7 @@ export default function prGateExtension(
 			let content: string;
 			try {
 				const raw = (args ?? "").trim();
-				if (Buffer.byteLength(raw, "utf8") > 16 * 1024)
+				if (Buffer.byteLength(raw, "utf8") > REVIEW_BRIEF_BYTES)
 					throw new Error("oversized");
 				const brief =
 					raw === "clear" ? null : parseReviewBrief(JSON.parse(raw));

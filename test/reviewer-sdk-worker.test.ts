@@ -968,7 +968,6 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			expect(result.report).toBeNull();
 			expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 			expect(result.exitCode).toBe(1);
-			expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 			expect(result.terminationConfirmed).toBe(true);
 		});
 	}

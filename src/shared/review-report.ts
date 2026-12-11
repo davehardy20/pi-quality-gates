@@ -203,6 +203,7 @@ function parseFindings(reportText: string): Finding[] {
 			evidence: extractField(blockText, "Evidence") || "",
 			suggestion: extractField(blockText, "Suggestion") || "",
 			...parseEffortField(extractField(blockText, "Effort")),
+			...parseFindingExplanation(blockText),
 		});
 	}
 
@@ -213,6 +214,27 @@ function parseFindings(reportText: string): Finding[] {
 	}
 
 	return findings;
+}
+
+/** Optional model explanation only; never lowers blocking severity. */
+function parseFindingExplanation(block: string): Partial<Finding> {
+	const fields = [
+		["trigger", "Trigger"],
+		["executionPath", "Execution path"],
+		["impact", "Impact"],
+		["introduction", "Introduction"],
+		["counterevidence", "Counterevidence"],
+		["verification", "Verification"],
+		["rootCause", "Root cause"],
+	] as const;
+	const result: Partial<Finding> = {};
+	for (const [key, label] of fields) {
+		const value = extractField(block, label);
+		if (value) result[key] = value;
+	}
+	const confidence = extractField(block, "Evidence confidence").toUpperCase();
+	if (isReviewConfidence(confidence)) result.evidenceConfidence = confidence;
+	return result;
 }
 
 /**
