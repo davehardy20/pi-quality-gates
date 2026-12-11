@@ -30,10 +30,21 @@ import { TERMINAL_ASSESSMENT } from "./review-observations.js";
 import {
 	createBoundedLineProcessor,
 	type ReviewerAttemptInput,
+	type ReviewerResult,
 	type SdkObservedStartupIdentity,
 	spawnReviewer,
 } from "./reviewer.js";
 import { CLOSED_REVIEWER_SAFE_TOOLS } from "./reviewer-closed-session.js";
+import {
+	createEvaluationConfiguration,
+	EVALUATION_CLEANUP,
+	EVALUATION_LIMITS,
+	type EvaluationObservation,
+	evaluationConfigurationDigest,
+	evaluationObservationValid,
+	parseEvaluationObservation,
+	validateEvaluationConfiguration,
+} from "./reviewer-evaluation.js";
 import {
 	isRetryableProviderFailureKind,
 	type RetryableProviderFailureKind,
@@ -131,6 +142,9 @@ export interface SdkReviewerLauncherDependencies {
 	resolveSdkRoot?: () => string;
 	spawnProcess?: typeof spawn;
 	bootstrapRoot?: string;
+	/** Owner-only optional evaluator; no public/repository/model configuration. */
+	evaluation?: "bounded-v1";
+	removeEvaluationRoot?: typeof rm;
 }
 
 /** Capture this registered implementation before a later review changes its
@@ -139,6 +153,7 @@ export function createSdkReviewerLauncher(
 	getToolInfos: () => readonly unknown[],
 	deps: SdkReviewerLauncherDependencies = {},
 ) {
+	const evaluating = deps.evaluation === "bounded-v1";
 	const packageRoot =
 		deps.bootstrapRoot ?? fileURLToPath(new URL("../../", import.meta.url));
 	let bootstrap:
@@ -147,10 +162,20 @@ export function createSdkReviewerLauncher(
 				session: ReturnType<typeof snapshot>;
 				providerFailure: ReturnType<typeof snapshot>;
 				validation: ReturnType<typeof snapshot>;
+				evaluation?: ReturnType<typeof snapshot>;
 		  }
 		| undefined;
 	try {
+		if (deps.evaluation !== undefined && !evaluating) fail();
 		bootstrap = {
+			...(evaluating
+				? {
+						evaluation: snapshot(
+							join(packageRoot, "src/pr-gate/reviewer-evaluation.ts"),
+							true,
+						),
+					}
+				: {}),
 			validation: snapshot(
 				join(packageRoot, "src/pr-gate/required-validation.ts"),
 				true,
@@ -203,6 +228,46 @@ export function createSdkReviewerLauncher(
 			const eventualClose = new Promise<void>((done) => {
 				actualClose = done;
 			});
+			let evaluationObservation: EvaluationObservation | undefined;
+			let ownedCleanup: { discard(): Promise<void> } | undefined;
+			let priorCleanup: Promise<void> | undefined;
+			const finish = (value: ReviewerResult) =>
+				evaluating ? finishEvaluation(value) : value;
+			async function finishEvaluation(
+				value: ReviewerResult,
+			): Promise<ReviewerResult> {
+				priorCleanup = value[PENDING_REVIEW_CLEANUP];
+				if (!ownedCleanup)
+					return { ...value, report: null, [TERMINAL_ASSESSMENT]: undefined };
+				const previousRoot = root;
+				const cleanup = ownedCleanup.discard();
+				void cleanup.catch(() => {});
+				const pending = (): ReviewerResult => ({
+					report: null,
+					rawOutput: "",
+					stderr: "Evaluation cleanup pending; owned resources retained.",
+					exitCode: 1,
+					timedOut: value.timedOut,
+					command: "[evaluation cleanup]",
+					terminationConfirmed: confirmedClose,
+					[EVALUATION_CLEANUP]: ownedCleanup,
+					[PENDING_REVIEW_CLEANUP]: cleanup,
+					evaluationObservation,
+				});
+				if (child && !confirmedClose) return pending();
+				try {
+					await cleanup;
+				} catch {
+					return pending();
+				}
+				return {
+					...value,
+					sidecarPath:
+						value.sidecarPath === previousRoot ? undefined : value.sidecarPath,
+					[EVALUATION_CLEANUP]: ownedCleanup,
+					evaluationObservation,
+				};
+			}
 			const guard = () => {
 				if (fault || signal?.aborted || deadline.remainingMs() <= 0) fail();
 			};
@@ -321,28 +386,45 @@ export function createSdkReviewerLauncher(
 					recipient.hash
 				)
 					fail();
-				const model = Object.fromEntries(
-					[
-						"type",
-						"provider",
-						"id",
-						"name",
-						"api",
-						"reasoning",
-						"input",
-						"cost",
-						"contextWindow",
-						"maxTokens",
-						"compat",
-						"thinkingLevelMap",
-						"promptCache",
-						"samplingParams",
-						"samplingParamsByThinkingLevel",
-						"baseUrl",
-					]
-						.filter((key) => selected[key] !== undefined)
-						.map((key) => [key, selected[key]]),
-				);
+				const copySelectedModel = () =>
+					Object.fromEntries(
+						[
+							"type",
+							"provider",
+							"id",
+							"name",
+							"api",
+							"reasoning",
+							"input",
+							"cost",
+							"contextWindow",
+							"maxTokens",
+							"compat",
+							"thinkingLevelMap",
+							"promptCache",
+							"samplingParams",
+							"samplingParamsByThinkingLevel",
+							"baseUrl",
+						]
+							.filter((key) => selected[key] !== undefined)
+							.map((key) => [key, selected[key]]),
+					);
+				const model: Record<string, unknown> = evaluating
+					? {}
+					: copySelectedModel();
+				const correlationId = randomUUID();
+				// Validate the supported plain model shape before borrowing credentials.
+				const evaluation =
+					evaluating && bootstrap.evaluation
+						? createEvaluationConfiguration(
+								selected,
+								bootstrap.evaluation.sha256,
+								correlationId,
+							)
+						: undefined;
+				if (evaluating && !evaluation) fail();
+				const evaluationDigest =
+					evaluation && evaluationConfigurationDigest(evaluation);
 				phase = "model-authentication";
 				guard();
 				// The borrowed host auth API may maintain its own credential cache.
@@ -372,6 +454,20 @@ export function createSdkReviewerLauncher(
 					...(record(selected.headers) ? selected.headers : {}),
 					...(record(auth.headers) ? auth.headers : {}),
 				};
+				// Authentication used the original selected object; only the worker copy is clamped.
+				if (evaluation) {
+					Object.assign(model, copySelectedModel());
+					validateEvaluationConfiguration(
+						evaluation,
+						model,
+						bootstrap.evaluation?.sha256 ?? "",
+						correlationId,
+					);
+					model.maxTokens = Math.min(
+						Number(model.maxTokens),
+						EVALUATION_LIMITS.completionTokens,
+					);
+				}
 				phase = "owned-bootstrap";
 				// The worker makes this private root its TMPDIR before SDK import.
 				// Leave room for validation fixtures' nested Unix socket paths, even
@@ -380,6 +476,27 @@ export function createSdkReviewerLauncher(
 					process.platform === "win32" ? tmpdir() : "/tmp",
 				);
 				root = realpathSync(await mkdtemp(join(temporary, "qgr-")));
+				if (evaluating) {
+					const ownedRoot = root;
+					let settled: Promise<void> | undefined;
+					ownedCleanup = Object.freeze({
+						discard: () =>
+							(settled ??= (async () => {
+								if (child && !confirmedClose) await eventualClose;
+								await priorCleanup;
+								try {
+									await (deps.removeEvaluationRoot ?? rm)(ownedRoot, {
+										recursive: true,
+										force: true,
+									});
+								} catch {
+									throw new Error("Evaluation owned cleanup failed.");
+								}
+								if (root === ownedRoot) root = undefined;
+							})()),
+					});
+				}
+
 				if (
 					process.platform !== "win32" &&
 					Buffer.byteLength(root, "utf8") > 32
@@ -411,10 +528,17 @@ export function createSdkReviewerLauncher(
 					bootstrap.validation.bytes,
 					{ flag: "wx", mode: 0o400 },
 				);
+				if (evaluation && bootstrap.evaluation)
+					await writeFile(
+						join(boot, "reviewer-evaluation.ts"),
+						bootstrap.evaluation.bytes,
+						{ flag: "wx", mode: 0o400 },
+					);
 				const packet = {
 					version: 1,
 					mode: "review" as const,
-					correlationId: randomUUID(),
+					correlationId,
+					...(evaluation ? { evaluation } : {}),
 					remainingMs: deadline.remainingMs(),
 					cwd,
 					agentDir: root,
@@ -469,6 +593,8 @@ export function createSdkReviewerLauncher(
 						if (record(event) && event.type === "reviewer_retryable_failure") {
 							if (
 								!identity ||
+								(evaluating &&
+									!evaluationObservationValid(evaluationObservation)) ||
 								retryableFailure ||
 								event.version !== 1 ||
 								event.correlationId !== packet.correlationId ||
@@ -484,6 +610,28 @@ export function createSdkReviewerLauncher(
 							retryableFailure = event.kind;
 							return;
 						}
+						if (
+							record(event) &&
+							event.type === "reviewer_evaluation_observation"
+						) {
+							if (
+								!evaluating ||
+								!identity ||
+								evaluationObservation ||
+								event.correlationId !== correlationId ||
+								Object.keys(event).sort().join(",") !==
+									"correlationId,observation,type"
+							) {
+								fault = true;
+								return;
+							}
+							evaluationObservation = parseEvaluationObservation(
+								event.observation,
+								evaluationDigest ?? "",
+							);
+							if (!evaluationObservation) fault = true;
+							return;
+						}
 						if (!record(event) || event.type !== "reviewer_startup_identity")
 							return;
 						if (
@@ -492,6 +640,7 @@ export function createSdkReviewerLauncher(
 							event.mode !== packet.mode ||
 							event.correlationId !== packet.correlationId ||
 							event.resourcePolicy !== "closed-sdk-v1" ||
+							event.evaluationDigest !== evaluationDigest ||
 							event.sdkRoot !== sdkRoot ||
 							event.sdkVersion !== sdkMetadata.version ||
 							!record(event.model) ||
@@ -518,6 +667,7 @@ export function createSdkReviewerLauncher(
 							mode: packet.mode,
 							correlationId: packet.correlationId,
 							resourcePolicy: "closed-sdk-v1",
+							...(evaluationDigest ? { evaluationDigest } : {}),
 							sdkRoot,
 							sdkVersion,
 							model: modelIdentity,
@@ -594,6 +744,7 @@ export function createSdkReviewerLauncher(
 						],
 						environment,
 						assistantOutputOnly: true,
+						...(evaluating ? { ownedTemporaryRoot: root } : {}),
 					},
 				);
 				if (
@@ -605,12 +756,13 @@ export function createSdkReviewerLauncher(
 					result.outputOverflowed ||
 					result.timedOut ||
 					!identity ||
+					(evaluating && !evaluationObservationValid(evaluationObservation)) ||
 					signal?.aborted ||
 					deadline.remainingMs() <= 0
 				)
-					return {
+					return finish({
 						...result,
-						...(!confirmedClose
+						...(!confirmedClose && !evaluating
 							? {
 									[PENDING_REVIEW_CLEANUP]: (
 										result[PENDING_REVIEW_CLEANUP] ?? eventualClose
@@ -627,7 +779,7 @@ export function createSdkReviewerLauncher(
 						sidecarPath: result.sidecarPath ?? root,
 						startupIdentity: identity,
 						retryableProviderFailure: undefined,
-					};
+					});
 				const observed = proofObserver?.finish({
 					terminationConfirmed: confirmedClose,
 					exitCode,
@@ -640,7 +792,7 @@ export function createSdkReviewerLauncher(
 				if (retryableFailure) {
 					const accepted = result.report === null && !assistantOutputObserved;
 					completed = accepted;
-					return {
+					return finish({
 						...result,
 						[TERMINAL_ASSESSMENT]: undefined,
 						report: null,
@@ -648,10 +800,10 @@ export function createSdkReviewerLauncher(
 						retryableProviderFailure: accepted
 							? { version: 1, kind: retryableFailure }
 							: undefined,
-					};
+					});
 				}
 				completed = result.report !== null;
-				return {
+				return finish({
 					...result,
 					report:
 						manifest?.calls.length && observed?.validation?.status !== "PASS"
@@ -661,7 +813,7 @@ export function createSdkReviewerLauncher(
 					...(manifest && observed?.validation
 						? validationEvidence(manifest, observed.validation)
 						: {}),
-				};
+				});
 			} catch {
 				fault = true;
 				if (child && !confirmedClose) {
@@ -671,7 +823,7 @@ export function createSdkReviewerLauncher(
 						// Root remains held; a signal is not evidence of closure.
 					}
 				}
-				return {
+				return finish({
 					report: null,
 					rawOutput: "",
 					exitCode: 1,
@@ -679,7 +831,7 @@ export function createSdkReviewerLauncher(
 					stderr: `Closed SDK reviewer refused (${phase}).`,
 					command: "[closed SDK reviewer; payload omitted]",
 					sidecarPath: root,
-					...(child && !confirmedClose
+					...(child && !confirmedClose && !evaluating
 						? {
 								[PENDING_REVIEW_CLEANUP]: eventualClose.then(async () => {
 									if (root) await rm(root, { recursive: true, force: true });
@@ -689,9 +841,9 @@ export function createSdkReviewerLauncher(
 					...(child
 						? { terminationConfirmed: confirmedClose, pid: child.pid }
 						: {}),
-				};
+				});
 			} finally {
-				if (root && completed && confirmedClose) {
+				if (root && completed && confirmedClose && !evaluating) {
 					await rm(root, { recursive: true, force: true }).catch(() => {});
 				}
 			}

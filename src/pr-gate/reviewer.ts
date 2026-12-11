@@ -4,6 +4,10 @@ import {
   type ReviewObservations,
   TERMINAL_ASSESSMENT,
 } from "./review-observations.js";
+import {
+  EVALUATION_CLEANUP,
+  type EvaluationObservation,
+} from "./reviewer-evaluation.js";
 // ── Post-Turn Reviewer — Context gathering and child Pi spawn ──
 //
 // This module handles the reviewer execution pipeline:
@@ -69,6 +73,7 @@ export interface SdkObservedStartupIdentity {
   type: "reviewer_startup_identity";
   version: 2;
   mode: "review" | "startup-only";
+  evaluationDigest?: string;
   correlationId: string;
   resourcePolicy: "closed-sdk-v1";
   sdkRoot: string;
@@ -83,6 +88,8 @@ export interface SdkObservedStartupIdentity {
 }
 
 export interface ReviewerResult extends OwnedReviewState, ReviewObservations {
+  [EVALUATION_CLEANUP]?: { discard(): Promise<void> };
+  evaluationObservation?: EvaluationObservation;
   /** Accepted fixed-worker observation; never inferred from diagnostic prose. */
   retryableProviderFailure?: RetryableProviderFailure;
   /** Parent-bound diagnostic observations, never an authorization source. */
@@ -116,6 +123,8 @@ export interface ReviewerResult extends OwnedReviewState, ReviewObservations {
 
 /** Host-only fixed entry; never sourced from tool arguments or repository data. */
 export interface ReviewerProcessLaunch {
+  /** Private closed-launch owner subtree, never repository/tool configuration. */
+  ownedTemporaryRoot?: string;
   command: string;
   args: string[];
   environment: Record<string, string>;
@@ -845,8 +854,35 @@ export async function spawnReviewer(
   };
   const initialFailure = preflightFailure();
   if (initialFailure) return initialFailure;
+  let temporary = os.tmpdir();
+  if (launch?.ownedTemporaryRoot !== undefined) {
+    try {
+      const owned = launch.ownedTemporaryRoot;
+      const stat = await fs.promises.lstat(owned);
+      if (
+        !launch.assistantOutputOnly ||
+        !path.isAbsolute(owned) ||
+        path.normalize(owned) !== owned ||
+        (await fs.promises.realpath(owned)) !== owned ||
+        !stat.isDirectory() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o7777) !== 0o700
+      )
+        throw new Error();
+      temporary = owned;
+    } catch {
+      return {
+        report: null,
+        rawOutput: "",
+        stderr: "Owned reviewer temporary root refused.",
+        exitCode: 1,
+        timedOut: false,
+        command: "(not spawned)",
+      };
+    }
+  }
   const tmpDir = await fs.promises.mkdtemp(
-    path.join(os.tmpdir(), "pi-reviewer-"),
+    path.join(temporary, "pi-reviewer-"),
   );
   let retainPromptRoot = false;
 

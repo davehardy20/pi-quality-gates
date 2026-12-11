@@ -36,6 +36,7 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"test:sdk-compat": "npm run build && node --test scripts/reviewer-sdk-auth-check.mjs scripts/reviewer-sdk-compat-check.mjs",
+		"test:evaluation-compat": "npm run build && node --test scripts/reviewer-evaluation-compat-check.mjs",
 		"typecheck": "tsc --noEmit",
 		"mutation": "stryker run",
 		"audit": "npm audit --audit-level=high"
