@@ -17,7 +17,10 @@ import {
 } from "../src/linter/overflow-ledger.js";
 import { createOverflowQueueStore } from "../src/linter/overflow-queue.js";
 import { createLinterPipeline } from "../src/linter/pipeline.js";
-import type { CombinedValidationOutcome } from "../src/linter/types.js";
+import type {
+	CombinedValidationOutcome,
+	LinterConfig,
+} from "../src/linter/types.js";
 import { isLinterClean } from "../src/pr-gate/pr-review-dispatch.js";
 
 const a = "/repo/bad.ts";
@@ -59,6 +62,8 @@ async function fixture(
 		overflowLedger?: OverflowLedger;
 		stat?: () => { mtimeMs: number; size: number };
 		exists?: () => boolean;
+		loadConfig?: () => Promise<LinterConfig>;
+		stopLspClients?: () => Promise<void>;
 	},
 ) {
 	const messages: Array<{
@@ -95,8 +100,10 @@ async function fixture(
 		{
 			existsSync: options?.exists ?? (() => true),
 			overflowLedger: options?.overflowLedger,
+			stopLspClients: options?.stopLspClients,
 			loadLinterConfig: async (root) => {
 				roots.push(root);
+				if (options?.loadConfig) return options.loadConfig();
 				return {
 					...DEFAULT_CONFIG,
 					cooldownMs,
@@ -1353,6 +1360,127 @@ describe("post-turn linter state transitions", () => {
 			await f.manual("--retry-overflow --no-fix");
 		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
 		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it.each(["initialize", "shutdown"])(
+		"does not start a validator after lifecycle cancellation snapshots startup (%s)",
+		async (operation) => {
+			vi.useFakeTimers();
+			let enteredConfig!: () => void;
+			let releaseConfig!: () => void;
+			let enteredCleanup!: () => void;
+			let releaseCleanup!: () => void;
+			let releaseRun!: () => void;
+			let loads = 0;
+			let holdCleanup = false;
+			const loading = new Promise<void>((resolve) => {
+				enteredConfig = resolve;
+			});
+			const configGate = new Promise<void>((resolve) => {
+				releaseConfig = resolve;
+			});
+			const cleaning = new Promise<void>((resolve) => {
+				enteredCleanup = resolve;
+			});
+			const cleanupGate = new Promise<void>((resolve) => {
+				releaseCleanup = resolve;
+			});
+			const runGate = new Promise<void>((resolve) => {
+				releaseRun = resolve;
+			});
+			const f = await fixture(
+				async (paths) => {
+					await runGate;
+					return clean(paths);
+				},
+				0,
+				{
+					cwd: "/repo",
+					loadConfig: async () => {
+						if (++loads === 2) {
+							enteredConfig();
+							await configGate;
+						}
+						return {
+							...DEFAULT_CONFIG,
+							cooldownMs: 0,
+							reportMode: "report-only",
+						};
+					},
+					stopLspClients: async () => {
+						if (holdCleanup) {
+							enteredCleanup();
+							await cleanupGate;
+						}
+					},
+				},
+			);
+			const running = f.turn([a]);
+			await loading;
+			holdCleanup = true;
+			const transition =
+				operation === "initialize"
+					? f.orchestrator.initialize(f.ctx as never)
+					: f.orchestrator.shutdown(f.ctx as never);
+			await cleaning;
+			releaseConfig();
+			try {
+				await vi.advanceTimersByTimeAsync(0);
+				expect(f.runChecks).not.toHaveBeenCalled();
+			} finally {
+				releaseCleanup();
+				releaseRun();
+			}
+			await Promise.all([running, transition]);
+			expect(f.runChecks).not.toHaveBeenCalled();
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
+	it("does not start a queued recovery after lifecycle cancellation takes ownership", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let hold = false;
+		let entered!: () => void;
+		let release!: () => void;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const recover = vi.fn(async () => {
+			throw new Error("Recovery must not start after cancellation");
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			recover,
+			ingest: async (...args) => {
+				if (hold) {
+					entered();
+					await gate;
+				}
+				return store.ingest(...args);
+			},
+		};
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: ledger,
+		});
+		await f.queue(
+			Array.from({ length: 1001 }, (_, i) => `/repo/queued-recovery-${i}.ts`),
+		);
+		hold = true;
+		const writing = f.queue([b]);
+		await entering;
+		const recovering = f.manual("--recover-overflow=/not-read.jsonl --no-fix");
+		const resetting = f.orchestrator.initialize(f.ctx as never);
+		release();
+		await Promise.all([writing, recovering, resetting]);
+		expect(recover).not.toHaveBeenCalled();
+		expect(f.runChecks).not.toHaveBeenCalled();
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1002);
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 

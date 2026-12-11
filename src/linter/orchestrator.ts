@@ -716,7 +716,7 @@ export function createLinterOrchestrator(
 		options: { forceTriggerTurn?: boolean; skipDedup?: boolean } | undefined,
 		completion: Promise<void>,
 	) {
-		if (state.shutDown) return;
+		if (state.shutDown || initializing) return;
 		safeSetStatus(ctx, "post-turn-linter: running");
 
 		const runGeneration = generation;
@@ -732,7 +732,7 @@ export function createLinterOrchestrator(
 				overflowHead = await overflowLedger.markFailed(runRoot, runGeneration);
 			}
 		});
-		if (state.shutDown || generation !== runGeneration) return;
+		if (state.shutDown || initializing || generation !== runGeneration) return;
 		const runEditEpoch = editEpoch;
 		const pendingAtStart = [...state.pendingToolFiles.values()].flat();
 		const snapshots = new Map(
@@ -751,7 +751,8 @@ export function createLinterOrchestrator(
 		let configurationFailed = false;
 		try {
 			const config = await deps.loadLinterConfig(runRoot);
-			if (state.shutDown || generation !== runGeneration) return;
+			if (state.shutDown || initializing || generation !== runGeneration)
+				return;
 			state.lspConfig = config.lsp ?? { enabled: false };
 			state.reportMode = config.reportMode ?? "report-only";
 			const pipeline = deps.createPipeline(
@@ -1781,7 +1782,7 @@ export function createLinterOrchestrator(
 					state.runInProgress = true;
 					try {
 						await queueOperation(async () => {
-							if (!overflowHead) return;
+							if (!overflowHead || initializing) return;
 							const abort = new AbortController();
 							const settled = overflowLedger.recover(
 								overflowHead,
