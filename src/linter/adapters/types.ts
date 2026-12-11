@@ -10,5 +10,10 @@ import type { ValidationOutcome } from "../types.js";
 export interface LinterAdapter {
 	readonly name: string;
 	readonly key: string;
-	run(filePaths: string[], cwd: string): Promise<ValidationOutcome>;
+	run(
+		filePaths: string[],
+		cwd: string,
+		signal?: AbortSignal,
+		onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
+	): Promise<ValidationOutcome>;
 }
