@@ -31,6 +31,17 @@ function alive(pid: number) {
 	}
 }
 
+function executable(pid: number): boolean {
+	if (!alive(pid)) return false;
+	if (process.platform !== "linux") return true;
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return !["Z", "X", "x"].includes(stat.slice(stat.lastIndexOf(") ") + 2)[0]);
+	} catch {
+		return alive(pid);
+	}
+}
+
 describe("owned linter processes", () => {
 	it("returns successful output and reports failed spawn", async () => {
 		expect(
@@ -89,7 +100,7 @@ describe("owned linter processes", () => {
 			expect(result.exitCode).toBeNull();
 			expect(result.output).toContain("timed out");
 			for (const pid of JSON.parse(readFileSync(pids, "utf8")))
-				expect(alive(pid)).toBe(false);
+				expect(executable(pid)).toBe(false);
 		},
 	);
 	it.skipIf(process.platform === "win32")(

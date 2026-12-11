@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { observeLinuxProcessGroup } from "./linux-process-group.js";
 
 const OUTPUT_BYTES = 1024 * 1024;
 const MAX_PROCESSES = 4;
@@ -44,7 +45,7 @@ export async function runOwnedCommand(options: {
 	/** Inject only OS group operations; the child and close event remain real. */
 	processGroup?: {
 		kill(pid: number, signal: NodeJS.Signals): void;
-		exists(pid: number): boolean;
+		exists(pid: number): boolean | Promise<boolean>;
 	};
 }): Promise<{ output: string; exitCode: number | null }> {
 	const { command, args, cwd, env, timeoutMs, signal } = options;
@@ -52,10 +53,13 @@ export async function runOwnedCommand(options: {
 		kill: (pid: number, sig: NodeJS.Signals) => {
 			process.kill(-pid, sig);
 		},
-		exists: (pid: number) => {
+		exists: async (pid: number) => {
 			try {
 				process.kill(-pid, 0);
-				return true;
+				return (
+					process.platform !== "linux" ||
+					(await observeLinuxProcessGroup(pid)) !== "zombie-only"
+				);
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
 				throw error;
@@ -157,7 +161,7 @@ export async function runOwnedCommand(options: {
 					try {
 						while (proc.pid) {
 							try {
-								if (!group.exists(proc.pid)) break;
+								if (!(await group.exists(proc.pid))) break;
 							} catch {
 								/* not proof of exit */
 							}

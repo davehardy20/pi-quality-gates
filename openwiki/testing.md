@@ -107,6 +107,7 @@ Files with 2-space indent (biome.json override):
 | File | Type | Coverage |
 | --- | --- | --- |
 | `test/index.test.ts` | Unit + integration | Post-turn linter file detection, arg tokenization, JSONC config parsing, markdownlint formatting, summary-first message building, sidecar write/recover, built-in ignored file filtering, path utilities, reviewer helpers (`buildReviewerPiArgs`, `parseReviewReport`, `capDiff`, `extractOriginalTask`), reviewer-skip logic. Uses `__test__` export from `src/linter/index.js`. |
+| `test/linter-linux-process-group.test.ts` | Integration | Portable process-state parsing and refusal cases; real Linux subreaper/zombie contract via `scripts/linter-linux-zombie-check.mjs` on Linux CI. |
 | `test/linter-owned-command.test.ts` | Integration | Standalone runner: output bounds, abort, TERM resistance, inherited pipes, unconfirmed POSIX group settlement and successor quarantine. Windows descendants remain unverified. |
 | `test/linter-cli-adapter.test.ts` | Unit | CLI adapter working-directory resolution and `gofmt` finding normalization. Creates temp dirs with `mkdtempSync`. Uses `__test__` from `src/linter/adapters/cli.js`. |
 | `test/linter-go-adapter.test.ts` | Unit | Default `.go` routing and Go adapter composition of `gofmt -l` with module-scoped `go vet ./...`, including merged findings and tool errors. |

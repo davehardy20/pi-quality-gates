@@ -213,7 +213,8 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/index.ts` | Extension registration entry point |
 | `src/linter/orchestrator.ts` | Central state machine: lifecycle, events, commands, state |
 | `src/linter/pipeline.ts` | Adapter orchestration and execution |
-| `src/linter/owned-command.ts` | Standalone bounded CLI runner; pipeline integration follows separately |
+| `src/linter/linux-process-group.ts` | Bounded Linux process-state observation; zombie-only groups have no executable members |
+| `src/linter/owned-command.ts` | Standalone bounded CLI runner; Linux zombie-only groups count as terminated; integration follows separately |
 | `src/linter/config-loader.ts` | Configuration loading and JSONC parsing |
 | `src/linter/types.ts` | Core type definitions |
 | `src/linter/core.ts` | Deprecated backward-compatibility re-export shim |
@@ -227,3 +228,5 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/adapters/go.ts` | Go adapter composing modified-file `gofmt` checks with module-scoped `go vet` |
 | `src/linter/adapters/markdownlint.ts` | Markdownlint adapter wrapper |
 | `src/linter/adapters/lsp.ts` | LSP diagnostics adapter |
+
+The standalone runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. The full linter integration follows in a dependent change.
