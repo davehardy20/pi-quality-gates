@@ -1,5 +1,9 @@
-import { promises as fs } from "node:fs";
+import { constants, promises as fs, type Stats } from "node:fs";
 import { extname, join } from "node:path";
+import {
+	LinterConfigurationError,
+	validateLinterConfiguration,
+} from "./config-validation.js";
 import {
 	DEFAULT_MARKDOWNLINT_CONFIG,
 	formatMarkdownlintResults,
@@ -260,8 +264,75 @@ export async function loadLinterConfig(
 
 	for (const configPath of configPaths) {
 		try {
-			const configData = await fs.readFile(configPath, "utf8");
-			const userConfig = JSON.parse(configData) as Partial<LinterConfig>;
+			let stat: Stats;
+			try {
+				stat = await fs.lstat(configPath);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw new LinterConfigurationError(
+					configPath,
+					"file",
+					"cannot be inspected",
+				);
+			}
+			if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 256 * 1024)
+				throw new LinterConfigurationError(
+					configPath,
+					"file",
+					"must be a regular file of at most 256 KiB",
+				);
+			const handle = await fs.open(
+				configPath,
+				constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+			);
+			let configData: string;
+			try {
+				const before = await handle.stat();
+				if (!before.isFile() || before.size > 256 * 1024)
+					throw new LinterConfigurationError(
+						configPath,
+						"file",
+						"exceeds its read bounds",
+					);
+				const bytes = Buffer.alloc(before.size + 1);
+				let count = 0;
+				while (count < bytes.length) {
+					const read = await handle.read(
+						bytes,
+						count,
+						bytes.length - count,
+						count,
+					);
+					if (!read.bytesRead) break;
+					count += read.bytesRead;
+				}
+				const after = await handle.stat();
+				if (
+					count !== before.size ||
+					before.size !== after.size ||
+					before.mtimeMs !== after.mtimeMs ||
+					before.ctimeMs !== after.ctimeMs
+				)
+					throw new LinterConfigurationError(
+						configPath,
+						"file",
+						"changed during read",
+					);
+				configData = bytes.subarray(0, count).toString("utf8");
+			} finally {
+				await handle.close();
+			}
+			let data: unknown;
+			try {
+				data = JSON.parse(configData);
+			} catch {
+				throw new LinterConfigurationError(
+					configPath,
+					"JSON",
+					"must be valid strict JSON",
+				);
+			}
+			const userConfig = validateLinterConfiguration(data, configPath);
 			return {
 				cooldownMs: userConfig.cooldownMs ?? DEFAULT_CONFIG.cooldownMs,
 				timeoutMs: userConfig.timeoutMs ?? DEFAULT_CONFIG.timeoutMs,
@@ -278,18 +349,8 @@ export async function loadLinterConfig(
 				},
 			};
 		} catch (error) {
-			if (
-				error instanceof Error &&
-				"code" in error &&
-				error.code === "ENOENT"
-			) {
-				continue;
-			}
-			console.error(
-				`[pi-post-turn-linter] Failed to load config from ${configPath}:`,
-				error,
-			);
-			break;
+			if (error instanceof LinterConfigurationError) throw error;
+			throw new LinterConfigurationError(configPath, "file", "cannot be read");
 		}
 	}
 
