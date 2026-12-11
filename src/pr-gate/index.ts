@@ -1,3 +1,4 @@
+import { parseReviewBrief, REVIEW_BRIEF_ENTRY } from "./review-brief.js";
 /**
  * pr-gate extension entry — wires the push gate hook and /pr-review command
  * into a Pi extension.
@@ -361,6 +362,32 @@ export default function prGateExtension(
 				origin: "command",
 			});
 			sendKickoffMessage(result);
+		},
+	});
+
+	pi.registerCommand("pr-review-brief", {
+		description:
+			"Prepare task context with a strict version=1 JSON brief, or clear it; never starts review or publishes.",
+		handler: async (args) => {
+			let content: string;
+			try {
+				const raw = (args ?? "").trim();
+				if (Buffer.byteLength(raw, "utf8") > 16 * 1024)
+					throw new Error("oversized");
+				const brief =
+					raw === "clear" ? null : parseReviewBrief(JSON.parse(raw));
+				pi.appendEntry(REVIEW_BRIEF_ENTRY, { version: 1, brief });
+				content = brief
+					? "PR review brief stored for the current branch. Nothing started."
+					: "Prepared PR review brief cleared for the current branch. Nothing started.";
+			} catch {
+				content =
+					"PR review brief refused. Use /pr-review-brief with valid bounded version=1 JSON, or clear. Nothing stored or started.";
+			}
+			pi.sendMessage(
+				{ customType: "pr-review-status", content, display: true },
+				{ triggerTurn: false },
+			);
 		},
 	});
 

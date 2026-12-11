@@ -36,6 +36,7 @@ import {
 	type ReviewerModelIdentity,
 	resolvePrReviewConfig,
 } from "./pr-review-config.js";
+import { type OwnerReviewBrief, renderReviewBrief } from "./review-brief.js";
 import {
 	classifyReviewerFailure,
 	type ReviewerExecution,
@@ -235,6 +236,7 @@ export interface PrReviewDispatchDeps {
 }
 
 export interface PrReviewDispatchInput {
+	reviewBrief?: OwnerReviewBrief;
 	runId?: string;
 	ctx: ExtensionContext;
 	state: {
@@ -722,10 +724,17 @@ export function createPrReviewDispatch(
 				}
 			: undefined;
 
-		const extractedTask =
-			deps.extractTask(ctx.sessionManager?.getBranch() ?? []) ||
-			"Review the current HEAD diff before push.";
-		const task = truncateReviewDiagnostic(extractedTask, 8_000);
+		const task = input.reviewBrief
+			? renderReviewBrief(input.reviewBrief)
+			: deps.standaloneMode
+				? truncateReviewDiagnostic(
+						deps.extractTask(ctx.sessionManager?.getBranch() ?? []) ||
+							"Review the current HEAD diff before push.",
+						8_000,
+					)
+				: (() => {
+						throw new Error("PR review requires the coordinator task brief.");
+					})();
 
 		const testPlan = formatTestExecutionPlan(plan);
 
@@ -765,6 +774,7 @@ export function createPrReviewDispatch(
 		const result = await deps.reviewerExecution.runAttempt(
 			{
 				task,
+				reviewBrief: input.reviewBrief,
 				runId,
 				requiredValidationRequests,
 				files: changedFiles,

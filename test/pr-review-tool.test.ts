@@ -34,6 +34,22 @@ function buildTool(opts?: { state?: PrGateState; headSha?: string }) {
 }
 
 describe("pr_review custom tool", () => {
+	it("refuses cancellation with a brief without calling the coordinator", async () => {
+		const { tool, coordinator } = buildTool();
+		const cancel = vi.spyOn(coordinator, "cancelReview");
+		const start = vi.spyOn(coordinator, "startReview");
+		const result = await tool.execute(
+			"id",
+			{ operation: "cancel", brief: { version: 1, task: "x" } },
+			undefined,
+			undefined,
+			createContext(),
+		);
+		expect(result.details.status).toBe("blocked");
+		expect(cancel).not.toHaveBeenCalled();
+		expect(start).not.toHaveBeenCalled();
+	});
+
 	it("exposes the agent-callable tool contract", () => {
 		const { tool } = buildTool();
 		expect(tool.name).toBe("pr_review");
@@ -53,6 +69,7 @@ describe("pr_review custom tool", () => {
 		expect(Object.keys(tool.parameters.properties)).toEqual([
 			"operation",
 			"runId",
+			"brief",
 			"baseRef",
 		]);
 	});

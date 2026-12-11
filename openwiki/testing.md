@@ -58,6 +58,12 @@ separate; the held startup harness remains unchanged.
 - Globals are available via `tsconfig.json` types: `["node", "vitest/globals"]`, but explicit imports are used everywhere.
 - Config: `/vitest.config.ts` — Node environment, no aliases or coverage settings. Retains all Vitest defaults and explicitly excludes `**/dist/**` and `.seeds/**`; Vitest 4 no longer excludes `dist` by default.
 
+`test/review-brief.test.ts` covers strict explicit/prepared/context precedence,
+branch history limits, honest unknowns, UTF-8 bounds and literal hostile data.
+Coordinator and command/tool tests check admission ordering and branch storage;
+real host-template and orchestrator relay tests preserve a complete 16 KiB brief
+or refuse before dispatch when the complete prompt cannot fit.
+
 ## Mocking strategy
 
 **No `vi.mock()` module mocking is used anywhere.** All mocking is manual via **dependency injection**:

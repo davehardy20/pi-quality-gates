@@ -31,6 +31,7 @@ import {
 	type PrReviewDispatchInput,
 	type PrReviewDispatchResult,
 } from "./pr-review-dispatch.js";
+import { buildReviewBrief, ReviewBriefError } from "./review-brief.js";
 import { PENDING_REVIEW_CLEANUP } from "./validation-runtime.js";
 
 /**
@@ -82,6 +83,8 @@ export interface ReviewCoordinatorDeps {
 }
 
 export interface StartReviewInput {
+	/** Optional strict task data; validated before any repository/auth work. */
+	brief?: unknown;
 	ctx: ExtensionContext;
 	state: PrGateState;
 	/** Explicit base ref — when set, always treated as an intentional re-review. */
@@ -337,6 +340,10 @@ export function createReviewCoordinator(
 					"PR review gate: session is shutting down; review unavailable.",
 				);
 			try {
+				const reviewBrief = buildReviewBrief(
+					ctx.sessionManager?.getBranch() ?? [],
+					input.brief,
+				);
 				const headSha = deps.resolveHeadSha(ctx.cwd);
 				base = { ...base, headSha };
 				// Explicit re-review revokes the requested HEAD even when another run owns the slot.
@@ -423,6 +430,7 @@ export function createReviewCoordinator(
 							baseRef,
 							isReReview: Boolean(baseRef),
 							capturedHeadSha: headSha,
+							reviewBrief,
 							runId: run.snapshot.runId,
 							signal: run.controller.signal,
 							onProgress: (progress) => {
@@ -474,9 +482,11 @@ export function createReviewCoordinator(
 					runId: run.snapshot.runId,
 					run: snapshot(run),
 				};
-			} catch {
+			} catch (error) {
 				return blocked(
-					"PR review gate: could not prepare the review; nothing started.",
+					error instanceof ReviewBriefError
+						? error.message
+						: "PR review gate: could not prepare the review; nothing started.",
 				);
 			}
 		},

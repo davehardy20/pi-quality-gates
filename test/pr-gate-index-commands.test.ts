@@ -69,6 +69,7 @@ function createMockPi(): {
 			messages.push(message);
 		},
 		on,
+		appendEntry: vi.fn(),
 	} as unknown as ExtensionAPI;
 
 	return { pi, commands, tools, messages, activeTools, handlers };
@@ -87,6 +88,81 @@ function createMockContext(
 }
 
 describe("pr-gate command registration", () => {
+	it("stores and clears a branch brief passively without echoing it or starting review", async () => {
+		const { pi, commands, messages } = createMockPi();
+		const dispatch = vi.fn();
+		const resolveHeadSha = vi.fn();
+		prGateExtension(pi, {
+			createPrReviewDispatch: () => ({ dispatch }),
+			resolveHeadSha,
+		});
+		const brief = { version: 1, task: "Private task" };
+		await commands
+			.get("pr-review-brief")
+			?.handler(JSON.stringify(brief), createMockContext());
+		expect(pi.appendEntry).toHaveBeenCalledWith("pr-review-brief", {
+			version: 1,
+			brief,
+		});
+		expect(messages.at(-1)?.content).toContain("stored");
+		expect(messages.at(-1)?.content).not.toContain("Private task");
+		await commands
+			.get("pr-review-brief")
+			?.handler("clear", createMockContext());
+		expect(pi.appendEntry).toHaveBeenLastCalledWith("pr-review-brief", {
+			version: 1,
+			brief: null,
+		});
+		await commands
+			.get("pr-review-brief")
+			?.handler('{"version":2,"task":"secret"}', createMockContext());
+		expect(pi.appendEntry).toHaveBeenCalledTimes(2);
+		expect(messages.at(-1)?.content).toContain("refused");
+		expect(dispatch).not.toHaveBeenCalled();
+		expect(resolveHeadSha).not.toHaveBeenCalled();
+	});
+	it("tool explicit brief replaces prepared intent while ordinary slash baseRef remains unchanged", async () => {
+		const { pi, commands, tools } = createMockPi();
+		const dispatch = vi.fn(async (_input: unknown) => ({
+			report: null,
+			stamped: false,
+			escalated: false,
+			blocked: true,
+			message: "fixture",
+		}));
+		prGateExtension(pi, {
+			createPrReviewDispatch: () => ({ dispatch }),
+			resolveHeadSha: () => "a".repeat(40),
+		});
+		const ctx = createMockContext(undefined, [
+			{
+				type: "custom",
+				customType: "pr-review-brief",
+				id: "prepared",
+				data: { version: 1, brief: { version: 1, task: "Prepared task" } },
+			},
+		]);
+		await commands.get("pr-review")?.handler("origin/main", ctx);
+		expect(dispatch.mock.calls[0][0]).toMatchObject({
+			baseRef: "origin/main",
+			reviewBrief: { json: expect.stringContaining('"task":"Prepared task"') },
+		});
+		await Promise.resolve();
+		await tools
+			.get("pr_review")
+			?.execute(
+				"tool",
+				{ baseRef: "master", brief: { version: 1, task: "Explicit task" } },
+				undefined,
+				undefined,
+				ctx,
+			);
+		expect(dispatch.mock.calls[1][0]).toMatchObject({
+			baseRef: "master",
+			reviewBrief: { json: expect.stringContaining('"task":"Explicit task"') },
+		});
+	});
+
 	it("reports active host work and cancels it through the separate slash command", async () => {
 		const { pi, commands, messages } = createMockPi();
 		let complete: (result: unknown) => void = () => {};

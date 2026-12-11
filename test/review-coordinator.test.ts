@@ -72,6 +72,75 @@ function createCoordinator(opts?: {
 
 describe("createReviewCoordinator (shared by /pr-review and pr_review)", () => {
 	it.each(["command", "tool"] as const)(
+		"snapshots explicit intent and baseRef before HEAD on %s",
+		(origin) => {
+			const dispatch = vi.fn(async () => ({
+				report: null,
+				stamped: false,
+				escalated: false,
+				blocked: true,
+				message: "fixture",
+			}));
+			const state = createPrGateState();
+			const branch = [
+				{
+					type: "message",
+					message: { role: "user", content: "Original request" },
+				},
+			];
+			const coordinator = createReviewCoordinator({
+				pi: createPi() as never,
+				resolveHeadSha: () => {
+					branch[0].message.content = "Changed during HEAD lookup";
+					return "a".repeat(40);
+				},
+				dispatch: { dispatch },
+			});
+			coordinator.startReview({
+				ctx: createContext({ branch }),
+				state,
+				origin,
+				baseRef: "origin/main",
+			});
+			expect(dispatch).toHaveBeenCalledWith(
+				expect.objectContaining({
+					baseRef: "origin/main",
+					reviewBrief: expect.objectContaining({
+						json: expect.stringContaining("Original request"),
+					}),
+				}),
+			);
+			expect(JSON.stringify(dispatch.mock.calls)).not.toContain(
+				"Changed during HEAD lookup",
+			);
+		},
+	);
+	it.each([
+		null,
+		{ version: 2, task: "x" },
+		{ version: 1, task: "x", config: {} },
+		{ version: 1, task: "é".repeat(4097) },
+	])("rejects invalid brief before HEAD or dispatch %j", (brief) => {
+		const resolveHeadSha = vi.fn();
+		const dispatch = vi.fn();
+		const coordinator = createReviewCoordinator({
+			pi: createPi() as never,
+			resolveHeadSha,
+			dispatch: { dispatch },
+		});
+		const result = coordinator.startReview({
+			ctx: createContext(),
+			state: createPrGateState(),
+			origin: "tool",
+			brief,
+		});
+		expect(result.status).toBe("blocked");
+		expect(result.message).toContain("INVALID_BRIEF");
+		expect(resolveHeadSha).not.toHaveBeenCalled();
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
+	it.each(["command", "tool"] as const)(
 		"revokes PASS on an explicit %s re-review even when lint blocks kickoff",
 		(origin) => {
 			const { coordinator, state, dispatch } = createCoordinator();
