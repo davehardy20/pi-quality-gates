@@ -234,6 +234,7 @@ export interface PrGateExtensionDeps {
 	createPrReviewDispatch?: typeof createPrReviewDispatch;
 	/** Inert test seams; never resolved from repository settings. */
 	createReviewerExecution?: typeof createReviewerExecution;
+	createOrchestratorReviewerExecution?: typeof createOrchestratorReviewerExecution;
 	createSdkReviewerLauncher?: typeof createSdkReviewerLauncher;
 	/** Override HEAD sha resolution (tests inject a fake without spawning git). */
 	resolveHeadSha?: (cwd: string) => string;
@@ -275,7 +276,10 @@ export default function prGateExtension(
 	const bridgeMode = resolveReviewerBridgeMode(deps.reviewerBridgeMode);
 	let orchestratorReviewer: OrchestratorReviewerExecutionBridge | undefined;
 	if (bridgeMode === "orchestrator") {
-		orchestratorReviewer = createOrchestratorReviewerExecution(pi, {
+		orchestratorReviewer = (
+			deps.createOrchestratorReviewerExecution ??
+			createOrchestratorReviewerExecution
+		)(pi, {
 			deadlineAdapter: deps.orchestratorDeadlineAdapter,
 			resolveHeadSha: () => resolveHead(process.cwd()),
 		});
@@ -321,9 +325,10 @@ export default function prGateExtension(
 	});
 
 	pi.on("session_shutdown", async () => {
-		coordinator.dispose();
+		const cleanup = coordinator.dispose();
 		orchestratorReviewer?.dispose();
 		state.tokens.clear();
+		await cleanup;
 	});
 
 	// Agent-callable custom tool over the SAME coordinator/state. Registered

@@ -107,6 +107,133 @@ describe("assessment retention ownership through terminal delivery", () => {
 		expect(terminal.details.outcome.assessmentSidecar).toBeUndefined();
 		expect(state.tokens.size).toBe(0);
 	});
+	it("shutdown requested by kickoff delivery already owns the run completion promise", async () => {
+		let release = () => {};
+		const barrier = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let shutdown: Promise<void> | undefined;
+		let settled = false;
+		const sendMessage = vi.fn(() => {
+			if (!shutdown) {
+				shutdown = coordinator.dispose();
+				void shutdown.then(() => {
+					settled = true;
+				});
+			}
+		});
+		const coordinator = createReviewCoordinator({
+			pi: { sendMessage } as never,
+			resolveHeadSha: () => head,
+			dispatch: {
+				dispatch: async (input) => {
+					expect(input.signal?.aborted).toBe(true);
+					await barrier;
+					return {
+						report: null,
+						stamped: false,
+						escalated: false,
+						blocked: true,
+						message: "cancelled",
+					};
+				},
+			},
+		});
+		coordinator.startReview({
+			ctx,
+			state: createPrGateState(),
+			origin: "tool",
+		});
+		await ticks();
+		expect(settled).toBe(false);
+		expect(coordinator.isInProgress()).toBe(true);
+		expect(coordinator.dispose()).toBe(shutdown);
+		release();
+		await shutdown;
+		expect(coordinator.isInProgress()).toBe(false);
+		expect(sendMessage).toHaveBeenCalledOnce();
+	});
+
+	it.each(["success", "failure", "cancel-then-shutdown"])(
+		"shutdown awaits owned assessment discard (%s)",
+		async (mode) => {
+			const retained = await sidecar();
+			let release = () => {};
+			const barrier = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let shutdown: Promise<void> | undefined;
+			let settled = false;
+			const discard = vi.fn(async () => {
+				await barrier;
+				if (mode === "failure")
+					throw new Error("PRIVATE_SHUTDOWN_CLEANUP_ERROR");
+				await retained.discard();
+			});
+			const sendMessage = vi.fn();
+			const state = createPrGateState();
+			const coordinator = createReviewCoordinator({
+				pi: { sendMessage } as never,
+				resolveHeadSha: () => head,
+				dispatch: {
+					dispatch: async () => {
+						queueMicrotask(() => {
+							if (mode === "cancel-then-shutdown") coordinator.cancelReview();
+							else {
+								shutdown = coordinator.dispose();
+								void shutdown.then(() => {
+									settled = true;
+								});
+							}
+						});
+						return {
+							report: null,
+							stamped: false,
+							escalated: false,
+							blocked: true,
+							message: "assessment",
+							[RETAINED_ASSESSMENT]: { discard },
+						};
+					},
+				},
+			});
+			coordinator.startReview({ ctx, state, origin: "tool" });
+			await ticks();
+			if (mode === "cancel-then-shutdown") {
+				shutdown = coordinator.dispose();
+				void shutdown.then(() => {
+					settled = true;
+				});
+			}
+			expect(discard).toHaveBeenCalledOnce();
+			expect(coordinator.dispose()).toBe(shutdown);
+			expect(coordinator.isInProgress()).toBe(true);
+			expect(settled).toBe(false);
+			expect(existsSync(retained.directory)).toBe(true);
+			release();
+			if (mode === "failure") {
+				await vi.waitFor(() =>
+					expect(coordinator.getStatus().active?.phase).toBe("cleanup-pending"),
+				);
+				expect(settled).toBe(false);
+				expect(coordinator.isInProgress()).toBe(true);
+				expect(existsSync(retained.directory)).toBe(true);
+				expect(JSON.stringify(coordinator.getStatus())).not.toMatch(
+					/PRIVATE_SHUTDOWN|qg-delivery/,
+				);
+			} else {
+				await shutdown;
+				expect(coordinator.isInProgress()).toBe(false);
+				expect(existsSync(retained.directory)).toBe(false);
+			}
+			expect(discard).toHaveBeenCalledOnce();
+			expect(state.tokens.size).toBe(0);
+			expect(
+				sendMessage.mock.calls.some(([m]) => m.details?.stamped !== undefined),
+			).toBe(false);
+		},
+	);
+
 	it("shutdown after dispatch suppresses delivery and discards retained assessment", async () => {
 		const retained = await sidecar();
 		const sendMessage = vi.fn();

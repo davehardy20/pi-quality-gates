@@ -118,8 +118,8 @@ export interface ReviewCoordinator {
 	isInProgress(): boolean;
 	getStatus(): ReviewCoordinatorStatus;
 	cancelReview(runId?: string): ReviewCancelResult;
-	/** Stop completion delivery and release session/UI state after shutdown. */
-	dispose(): void;
+	/** Revoke authority/delivery synchronously; await actual owned cleanup on shutdown. */
+	dispose(): Promise<void>;
 }
 
 export interface ReviewRunSnapshot {
@@ -172,8 +172,11 @@ export function createReviewCoordinator(
 		state: PrGateState;
 		ctx: ExtensionContext;
 		monotonicStart: number;
+		completion: Promise<void>;
+		retainedAssessment?: { discard(): Promise<void> };
 	};
 	let active: Run | undefined;
+	let shutdownCompletion: Promise<void> | undefined;
 	let lastTerminal: ReviewRunSnapshot | null = null;
 	const snapshot = (run: Run): ReviewRunSnapshot => ({
 		...run.snapshot,
@@ -212,13 +215,21 @@ export function createReviewCoordinator(
 		result?: PrReviewDispatchResult,
 		failed = false,
 	): Promise<void> {
-		const retained = result?.[RETAINED_ASSESSMENT];
+		const retained = result?.[RETAINED_ASSESSMENT] ?? run.retainedAssessment;
 		if (disposed || active !== run) {
+			run.retainedAssessment = retained;
 			try {
 				await retained?.discard();
 			} catch {
-				/* Suppressed delivery cannot expose retained assessment. */
+				run.snapshot.phase = "cleanup-pending";
+				run.snapshot.lastActivity =
+					"assessment cleanup failed; owned resources retained";
+				// Shutdown suppresses delivery, not ownership. Keep the private capability
+				// and completion pending exactly as for failed cancellation cleanup.
+				await new Promise<void>(() => {});
 			}
+			run.retainedAssessment = undefined;
+			if (active === run) active = undefined;
 			return;
 		}
 		const cancelled = run.controller.signal.aborted;
@@ -244,6 +255,7 @@ export function createReviewCoordinator(
 		if (cancelled) {
 			run.state.tokens.invalidate(run.snapshot.headSha);
 			if (retained) {
+				run.retainedAssessment = retained;
 				try {
 					await retained.discard();
 				} catch {
@@ -256,7 +268,11 @@ export function createReviewCoordinator(
 					);
 					await new Promise<void>(() => {});
 				}
-				if (disposed || active !== run) return;
+				run.retainedAssessment = undefined;
+				if (disposed || active !== run) {
+					if (active === run) active = undefined;
+					return;
+				}
 			}
 		}
 		const phase = cancelled ? "cancelled" : failed ? "failed" : "completed";
@@ -362,13 +378,20 @@ export function createReviewCoordinator(
 			};
 		},
 		dispose() {
+			if (shutdownCompletion) return shutdownCompletion;
 			disposed = true;
+			shutdownCompletion = active?.completion ?? Promise.resolve();
 			if (active) {
+				if (active.snapshot.phase !== "cleanup-pending") {
+					active.snapshot.phase = "cancelling";
+					active.snapshot.lastActivity =
+						"session shutdown requested; awaiting cleanup";
+				}
 				active.state.tokens.invalidate(active.snapshot.headSha);
 				active.controller.abort();
 			}
-			active = undefined;
 			lastTerminal = null;
+			return shutdownCompletion;
 		},
 		startReview(input) {
 			const { ctx, state, baseRef, origin } = input;
@@ -448,7 +471,12 @@ export function createReviewCoordinator(
 						message: `HEAD ${headSha} already has a PASS token. Push/pr_create will be allowed.`,
 						started: false,
 					};
+				let settleRun = () => {};
+				const completion = new Promise<void>((resolve) => {
+					settleRun = resolve;
+				});
 				const run: Run = {
+					completion,
 					controller: new AbortController(),
 					state,
 					ctx,
@@ -532,6 +560,8 @@ export function createReviewCoordinator(
 						await finish(run, result);
 					} catch {
 						await finish(run, undefined, true);
+					} finally {
+						if (active !== run) settleRun();
 					}
 				})();
 				return {
