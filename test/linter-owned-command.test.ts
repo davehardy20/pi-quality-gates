@@ -131,6 +131,134 @@ describe("owned linter processes", () => {
 		},
 	);
 
+	it.skipIf(process.platform === "win32")(
+		"reports failed termination before direct-child close and retains ownership",
+		async () => {
+			let pid = 0;
+			let noticed = false;
+			let successorDone = false;
+			let successor: Promise<unknown> | undefined;
+			let firstKill!: () => void;
+			const attempted = new Promise<void>((resolve) => {
+				firstKill = resolve;
+			});
+			const running = runOwnedCommand({
+				command: process.execPath,
+				args: ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
+				timeoutMs: 100,
+				processGroup: {
+					kill: (child) => {
+						pid = child;
+						firstKill();
+						throw Object.assign(new Error("denied"), { code: "EPERM" });
+					},
+					exists: (child) => {
+						try {
+							process.kill(-child, 0);
+							return true;
+						} catch {
+							return false;
+						}
+					},
+				},
+				onCleanupUnconfirmed: () => {
+					noticed = true;
+				},
+			});
+			try {
+				await attempted;
+				expect(noticed).toBe(true);
+				expect(pid).toBeGreaterThan(0);
+				expect(alive(pid)).toBe(true);
+				successor = runOwnedCommand({
+					command: process.execPath,
+					args: ["-e", "process.exit(0)"],
+					timeoutMs: 2000,
+				}).then((result) => {
+					successorDone = true;
+					return result;
+				});
+				await new Promise((done) => setTimeout(done, 30));
+				expect(successorDone).toBe(false);
+			} finally {
+				if (pid) process.kill(-pid, "SIGKILL");
+				await running;
+				await successor;
+			}
+		},
+	);
+
+	it("limits six real concurrent commands to four overlapping lifetimes", async () => {
+		const script =
+			"console.log(JSON.stringify({kind:'start',at:process.hrtime.bigint().toString()}));setTimeout(()=>console.log(JSON.stringify({kind:'end',at:process.hrtime.bigint().toString()})),300)";
+		const results = await Promise.all(
+			Array.from({ length: 6 }, () =>
+				runOwnedCommand({
+					command: process.execPath,
+					args: ["-e", script],
+					timeoutMs: 5000,
+				}),
+			),
+		);
+		const events: Array<{ kind: string; at: string }> = [];
+		for (const result of results) {
+			expect(result.exitCode).toBe(0);
+			events.push(
+				...result.output
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line)),
+			);
+		}
+		events.sort((a, b) =>
+			BigInt(a.at) < BigInt(b.at)
+				? -1
+				: BigInt(a.at) > BigInt(b.at)
+					? 1
+					: a.kind === "end"
+						? -1
+						: 1,
+		);
+		let active = 0;
+		let peak = 0;
+		for (const event of events) {
+			active += event.kind === "start" ? 1 : -1;
+			peak = Math.max(peak, active);
+		}
+		expect(peak).toBeLessThanOrEqual(4);
+		expect(active).toBe(0);
+		expect(events).toHaveLength(12);
+	});
+
+	it("aborts a running TERM-resistant command and waits for confirmed child death", async () => {
+		const cwd = root();
+		const pidFile = join(cwd, "abort-pid");
+		const controller = new AbortController();
+		const script = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>{},1000)`;
+		const running = runOwnedCommand({
+			command: process.execPath,
+			args: ["-e", script],
+			timeoutMs: 5000,
+			signal: controller.signal,
+		});
+		let pid = 0;
+		try {
+			await vi.waitFor(() => {
+				pid = Number(readFileSync(pidFile, "utf8"));
+				expect(pid).toBeGreaterThan(0);
+			});
+			controller.abort();
+			const result = await running;
+			expect(result.exitCode).toBeNull();
+			expect(result.output).toContain("cancelled");
+			expect(alive(pid)).toBe(false);
+		} finally {
+			controller.abort();
+			if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+			await running;
+		}
+	});
+
 	it("does not spawn a pre-cancelled command", async () => {
 		const signal = AbortSignal.abort();
 		const result = await runOwnedCommand({

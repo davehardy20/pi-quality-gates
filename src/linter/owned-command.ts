@@ -80,6 +80,25 @@ export async function runOwnedCommand(options: {
 			let bytes = 0;
 			let failure: string | null = null;
 			let escalation: ReturnType<typeof setTimeout> | undefined;
+			let settlementTimer: ReturnType<typeof setTimeout> | undefined;
+			const quarantine = Symbol("owned-process-group");
+			let unconfirmed = false;
+			const notifyUnconfirmed = () => {
+				if (unconfirmed) return;
+				unconfirmed = true;
+				quarantines.add(quarantine);
+				failure = [
+					failure,
+					"process termination unconfirmed; new commands held until settlement",
+				]
+					.filter(Boolean)
+					.join("; ");
+				try {
+					options.onCleanupUnconfirmed?.(failure);
+				} catch {
+					/* notification cannot release ownership */
+				}
+			};
 			const kill = (sig: NodeJS.Signals) => {
 				try {
 					if (process.platform !== "win32" && proc.pid)
@@ -90,7 +109,7 @@ export async function runOwnedCommand(options: {
 					if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
 						// Keep ownership until close even if termination fails. No synthetic
 						// result can release a still-running child or its inherited pipes.
-						failure = `termination unconfirmed: ${(error as Error).message}`;
+						notifyUnconfirmed();
 					}
 				}
 			};
@@ -99,6 +118,7 @@ export async function runOwnedCommand(options: {
 				failure = reason;
 				kill("SIGTERM");
 				escalation = setTimeout(() => kill("SIGKILL"), 250);
+				settlementTimer = setTimeout(notifyUnconfirmed, 1000);
 			};
 			const abort = () => stop("cancelled");
 			const timer = setTimeout(
@@ -133,8 +153,7 @@ export async function runOwnedCommand(options: {
 					// Direct-child close can precede descendant exit. Retain the global
 					// slot until this owned process group no longer exists.
 					const deadline = Date.now() + 1000;
-					const quarantine = Symbol("owned-process-group");
-					let unconfirmed = false;
+
 					try {
 						while (proc.pid) {
 							try {
@@ -142,17 +161,7 @@ export async function runOwnedCommand(options: {
 							} catch {
 								/* not proof of exit */
 							}
-							if (!unconfirmed && Date.now() >= deadline) {
-								unconfirmed = true;
-								quarantines.add(quarantine);
-								failure =
-									"process-group termination unconfirmed; new commands held until settlement";
-								try {
-									options.onCleanupUnconfirmed?.(failure);
-								} catch {
-									/* notification cannot release ownership */
-								}
-							}
+							if (!unconfirmed && Date.now() >= deadline) notifyUnconfirmed();
 							kill("SIGKILL");
 							await new Promise((done) =>
 								setTimeout(done, unconfirmed ? 1000 : 25),
@@ -162,6 +171,8 @@ export async function runOwnedCommand(options: {
 						quarantines.delete(quarantine);
 					}
 				}
+				if (settlementTimer) clearTimeout(settlementTimer);
+				quarantines.delete(quarantine);
 				resolve({
 					output: failure
 						? `Error running ${command}: ${failure}`
