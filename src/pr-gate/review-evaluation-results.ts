@@ -79,7 +79,7 @@ function safeText(text: string): boolean {
 			const code = char.charCodeAt(0);
 			return (code < 32 && code !== 9 && code !== 10) || code === 127;
 		}) &&
-		!/[a-z][a-z0-9+.-]*:\/\/|www\.|(?:^|[\s("'=])(?:\/|~\/|[A-Za-z]:[\\/])/i.test(
+		!/[a-z][a-z0-9+.-]*:\/\/|www\.|(?:^|[^\p{L}\p{N}])(?:\/|~\/|\\\\|[A-Za-z]:[\\/])/iu.test(
 			text,
 		) &&
 		!/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/.test(
@@ -361,12 +361,27 @@ export function proposeEvaluationMatches(
 			.map((label) => label.id),
 	);
 }
+function validateEvaluationBatch(
+	records: unknown,
+	adjudications: unknown,
+): void {
+	if (!Array.isArray(records) || !Array.isArray(adjudications))
+		throw new Error("Invalid evaluation batch.");
+	if (records.length > 10 || adjudications.length > 10)
+		throw new Error("Evaluation batch exceeds its bound.");
+	for (const item of adjudications)
+		if (
+			!record(item) ||
+			!bounded(item.caseId, 64) ||
+			!Array.isArray(item.decisions)
+		)
+			throw new Error("Invalid evaluation adjudication.");
+}
 export function scoreEvaluation(
 	records: readonly EvaluationRecord[],
 	adjudications: readonly EvaluationAdjudication[],
 ) {
-	if (records.length > 10 || adjudications.length > 10)
-		throw new Error("Evaluation batch exceeds its bound.");
+	validateEvaluationBatch(records, adjudications);
 	let completed = 0,
 		excluded = 0,
 		pending = 0,

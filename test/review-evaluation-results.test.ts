@@ -132,6 +132,35 @@ describe("bounded evaluation findings", () => {
 		for (const line of [0, -1, 9999, NaN, 1.5])
 			expect(project([finding({ line })]).findings[0].line).toBe(null);
 	});
+	it("redacts Markdown, punctuation and UNC private paths in every text position", () => {
+		const paths = [
+			"`/private/runtime/file`",
+			"[source](/private/runtime/file)",
+			"path:/private/runtime/file",
+			"[C:\\private\\file]",
+			"`\\\\server\\share\\file`",
+			"(~/.pi/private)",
+			"[source](https://example.invalid/private)",
+		];
+		for (const text of paths)
+			for (const field of ["title", "issue", "trigger"] as const) {
+				const value = project([finding({ [field]: text })]);
+				const projected =
+					field === "trigger"
+						? value.findings[0].details.trigger
+						: value.findings[0][field];
+				expect(projected, text).toBe("[REDACTED_UNSAFE_TEXT]");
+				expect(value.findings[0].needsAdjudication).toBe(true);
+				const original = value.findings[0];
+				const unsafe =
+					field === "trigger"
+						? { ...original, details: { ...original.details, trigger: text } }
+						: { ...original, [field]: text };
+				expect(
+					parseEvaluationRecord({ ...value, findings: [unsafe] }),
+				).toBeUndefined();
+			}
+	});
 	it("refuses whole records on count, UTF8 field and total-byte overflow", () => {
 		for (const findings of [
 			Array.from({ length: 33 }, () => finding()),
@@ -372,6 +401,17 @@ describe("independent semantic adjudication and scoring", () => {
 			},
 		])
 			expect(() => scoreEvaluation([value], [invalid])).toThrow();
+		for (const malformed of [
+			null,
+			{ ...valid, decisions: null },
+			{ ...valid, decisions: undefined },
+		])
+			expect(() =>
+				scoreEvaluation(
+					[value],
+					[malformed as unknown as EvaluationAdjudication],
+				),
+			).toThrow("Invalid evaluation adjudication.");
 		expect(() => scoreEvaluation([value, value], [valid])).toThrow("duplicate");
 		expect(() => scoreEvaluation([value], [valid, valid])).toThrow(
 			"adjudication",
