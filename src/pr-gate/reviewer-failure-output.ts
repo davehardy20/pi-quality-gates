@@ -1,7 +1,12 @@
+import { createHash } from "node:crypto";
 import { constants, lstatSync, realpathSync } from "node:fs";
-import { mkdtemp, open } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
+import {
+	ASSESSMENT_BYTES,
+	type TerminalAssessment,
+} from "./review-observations.js";
 
 export interface ReviewerFailureOutput {
 	rawOutput: string;
@@ -19,6 +24,40 @@ export class ReviewerFailureOutputError extends Error {
 	}
 }
 
+function privateFailureBase(failureDirectory?: string): string {
+	const temporary = realpathSync(tmpdir());
+	const base = failureDirectory ?? temporary;
+	if (failureDirectory !== undefined) {
+		if (
+			typeof base !== "string" ||
+			base.length > 4096 ||
+			!isAbsolute(base) ||
+			normalize(base) !== base
+		) {
+			throw new ReviewerFailureOutputError();
+		}
+		const suffix = relative(temporary, base);
+		if (
+			isAbsolute(suffix) ||
+			suffix === ".." ||
+			suffix.startsWith(`..${sep}`)
+		) {
+			throw new ReviewerFailureOutputError();
+		}
+		const stat = lstatSync(base);
+		if (
+			realpathSync(base) !== base ||
+			!stat.isDirectory() ||
+			typeof process.getuid !== "function" ||
+			stat.uid !== process.getuid() ||
+			(stat.mode & 0o7777) !== 0o700
+		) {
+			throw new ReviewerFailureOutputError();
+		}
+	}
+	return base;
+}
+
 /** Retained diagnostics only, never report/termination acceptance evidence.
  * Explicit destinations must already be caller-owned private temp roots.
  * Metadata checks are not protection against hostile concurrent replacement. */
@@ -29,36 +68,7 @@ export async function writeReviewerFailureOutput(
 ): Promise<string> {
 	let directory: string | undefined;
 	try {
-		const temporary = realpathSync(tmpdir());
-		const base = failureDirectory ?? temporary;
-		if (failureDirectory !== undefined) {
-			if (
-				typeof base !== "string" ||
-				base.length > 4096 ||
-				!isAbsolute(base) ||
-				normalize(base) !== base
-			) {
-				throw new ReviewerFailureOutputError();
-			}
-			const suffix = relative(temporary, base);
-			if (
-				isAbsolute(suffix) ||
-				suffix === ".." ||
-				suffix.startsWith(`..${sep}`)
-			) {
-				throw new ReviewerFailureOutputError();
-			}
-			const stat = lstatSync(base);
-			if (
-				realpathSync(base) !== base ||
-				!stat.isDirectory() ||
-				typeof process.getuid !== "function" ||
-				stat.uid !== process.getuid() ||
-				(stat.mode & 0o7777) !== 0o700
-			) {
-				throw new ReviewerFailureOutputError();
-			}
-		}
+		const base = privateFailureBase(failureDirectory);
 		const json = JSON.stringify(
 			{ ...payload, timestamp: new Date().toISOString() },
 			null,
@@ -90,6 +100,67 @@ export async function writeReviewerFailureOutput(
 		}
 		return directory;
 	} catch {
+		throw new ReviewerFailureOutputError(directory);
+	}
+}
+
+/** Assessment-only retention. The caller supplies already supervised/redacted
+ * terminal bytes. No prompts, raw failure channels or transport metadata. */
+export interface AssessmentSidecar {
+	readonly directory: string;
+	discard(): Promise<void>;
+}
+export async function writeReviewerAssessment(
+	assessment: TerminalAssessment,
+	failureDirectory?: string,
+): Promise<AssessmentSidecar> {
+	let directory: string | undefined;
+	try {
+		const text = assessment.text;
+		if (!text || Buffer.byteLength(text, "utf8") > ASSESSMENT_BYTES)
+			throw new ReviewerFailureOutputError();
+		const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
+		if (assessment.sha256 !== sha256) throw new ReviewerFailureOutputError();
+		const base = privateFailureBase(failureDirectory);
+		directory = await mkdtemp(join(base, "pi-reviewer-assessment-"));
+		const metadata = JSON.stringify({
+			version: 1,
+			kind: "terminal-assessment",
+			sha256,
+			utf8Bytes: Buffer.byteLength(text, "utf8"),
+		});
+		for (const [name, content] of [
+			["assessment.md", text],
+			["assessment.json", metadata],
+		]) {
+			const file = await open(
+				join(directory, name),
+				constants.O_WRONLY |
+					constants.O_CREAT |
+					constants.O_EXCL |
+					constants.O_NOFOLLOW,
+				0o600,
+			);
+			try {
+				await file.writeFile(content, "utf8");
+			} finally {
+				await file.close();
+			}
+		}
+		const owned = directory;
+		return Object.freeze({
+			directory: owned,
+			discard: () => rm(owned, { recursive: true, force: true }),
+		});
+	} catch {
+		if (directory) {
+			try {
+				await rm(directory, { recursive: true, force: true });
+				directory = undefined;
+			} catch {
+				/* private partial destination remains owned */
+			}
+		}
 		throw new ReviewerFailureOutputError(directory);
 	}
 }
