@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -61,6 +67,45 @@ function noMarkerRoot(): string | null {
 }
 
 describe("linter cli adapter", () => {
+  it("binds successful project coverage to both actual physical roots", async () => {
+    const roots = [
+      temporaryRoot("qg-project-a-"),
+      temporaryRoot("qg-project-b-"),
+    ];
+    const files = roots.map((root) => {
+      writeFileSync(join(root, ".lint-root"), "");
+      const file = join(root, "x.py");
+      writeFileSync(file, "x = 1\n");
+      return file;
+    });
+    const adapter = createCliAdapter({
+      linter: {
+        type: "cli",
+        name: "project",
+        command: process.execPath,
+        args: ["-e", "process.exit(0)"],
+        mode: "project-root",
+        rootMarker: ".lint-root",
+      },
+    });
+    const result = await adapter.run(files, roots[0]);
+    expect(result.kind).toBe("clean");
+    expect(result.validationScope?.files).toEqual([...files].sort());
+    expect(result.validationScope?.projectRoots).toEqual(
+      roots.map((root) => realpathSync(root)).sort(),
+    );
+    expect(result.projectValidations).toHaveLength(2);
+    expect(result.projectValidations).toEqual(
+      expect.arrayContaining(
+        roots.map((root) => ({
+          root: realpathSync(root),
+          key: adapter.key,
+          clean: true,
+        })),
+      ),
+    );
+  });
+
   it.each(["ruff", "/trusted/bin/ruff", "C:\\tools\\ruff.exe"])(
     "recognizes only Ruff's exit-zero success banner for %s",
     (command) => {

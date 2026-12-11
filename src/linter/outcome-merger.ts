@@ -39,9 +39,22 @@ export function mergeValidationOutcomes(args: {
 				}
 			: {};
 
+	const scopeMetadata = {
+		validationScope: {
+			files: normalizeAndSortPaths(
+				args.results.flatMap((r) => r.validationScope?.files ?? []),
+			),
+			projectRoots: normalizeAndSortPaths(
+				args.results.flatMap((r) => r.validationScope?.projectRoots ?? []),
+			),
+		},
+		projectValidations: args.results.flatMap((r) => r.projectValidations ?? []),
+	};
+
 	if (findings.length > 0) {
 		return {
 			...errorMetadata,
+			...scopeMetadata,
 			kind: "findings",
 			report: [...findings, ...toolErrors]
 				.map(
@@ -63,6 +76,7 @@ export function mergeValidationOutcomes(args: {
 	if (toolErrors.length > 0) {
 		return {
 			...errorMetadata,
+			...scopeMetadata,
 			kind: "tool-error",
 			report: toolErrors
 				.map(
@@ -82,6 +96,7 @@ export function mergeValidationOutcomes(args: {
 	if (cleanResults.length > 0 || args.results.length === 0) {
 		return {
 			kind: "clean",
+			...scopeMetadata,
 			report: "",
 			affectedFiles: [],
 			reportMode: args.reportMode,

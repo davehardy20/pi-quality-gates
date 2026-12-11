@@ -1,4 +1,7 @@
-import { normalizeAndSortPaths } from "../shared/path-utils.js";
+import {
+	isWithinDirectory,
+	normalizeAndSortPaths,
+} from "../shared/path-utils.js";
 import { createCliAdapter } from "./adapters/cli.js";
 import { createGoAdapter } from "./adapters/go.js";
 import { createLspAdapter } from "./adapters/lsp.js";
@@ -30,7 +33,11 @@ import type {
 export type { LinterAdapter } from "./adapters/types.js";
 
 export interface LinterPipeline {
-	runChecks(filePaths: string[]): Promise<CombinedValidationOutcome>;
+	runChecks(
+		filePaths: string[],
+		signal?: AbortSignal,
+		onCleanupUnconfirmed?: import("./owned-command.js").CleanupNotice,
+	): Promise<CombinedValidationOutcome>;
 	summarize(
 		outcome: CombinedValidationOutcome,
 		reportId: number,
@@ -82,8 +89,12 @@ export function createLinterPipeline(
 
 	async function runChecks(
 		filePaths: string[],
+		signal?: AbortSignal,
+		onCleanupUnconfirmed?: import("./owned-command.js").CleanupNotice,
 	): Promise<CombinedValidationOutcome> {
+		signal?.throwIfAborted();
 		const config = await loadConfig();
+		signal?.throwIfAborted();
 		const adapters = getAdapters(config);
 		const filteredFiles = normalizeAndSortPaths(
 			filePaths.filter((filePath) => !isBuiltInIgnoredAgentArtifact(filePath)),
@@ -103,7 +114,16 @@ export function createLinterPipeline(
 			outcome: ValidationOutcome,
 			paths: string[],
 		): ValidationOutcome {
-			const implicated = new Set(outcome.affectedFiles);
+			const scope = outcome.validationScope ?? {
+				files: paths,
+				projectRoots: [],
+			};
+			const allowed = (file: string) =>
+				scope.files.includes(file) ||
+				scope.projectRoots.some((root) => isWithinDirectory(file, root));
+			const related = outcome.affectedFiles.filter(allowed);
+			const unknown = outcome.affectedFiles.some((file) => !allowed(file));
+			const implicated = new Set(related);
 			const errors = outcome.toolErrorFiles?.length
 				? outcome.toolErrorFiles
 				: outcome.kind === "tool-error" || outcome.hasToolErrors
@@ -111,28 +131,44 @@ export function createLinterPipeline(
 					: [];
 			for (const file of errors) blockedFiles.add(file);
 			if (outcome.kind === "findings") {
-				for (const file of implicated.size ? implicated : paths)
+				for (const file of implicated.size && !unknown ? implicated : paths)
 					blockedFiles.add(file);
 			}
 			const errorSet = new Set(errors);
 			const cleanFiles =
 				(outcome.kind === "tool-error" && !outcome.toolErrorFiles?.length) ||
-				(outcome.kind === "findings" && !implicated.size)
+				(outcome.kind === "findings" && (!implicated.size || unknown))
 					? []
 					: paths.filter(
 							(file) => !implicated.has(file) && !errorSet.has(file),
 						);
-			return { ...outcome, cleanFiles, toolErrorFiles: errors };
+			return {
+				...outcome,
+				affectedFiles: related,
+				validationScope: scope,
+				cleanFiles,
+				toolErrorFiles: errors,
+			};
 		}
-		const results = await Promise.all(
-			Array.from(groups.entries()).map(async ([adapter, paths]) =>
-				annotate(await adapter.run(paths, cwd), paths),
-			),
-		);
+		const results: ValidationOutcome[] = [];
+		for (const [adapter, paths] of groups) {
+			signal?.throwIfAborted();
+			results.push(
+				annotate(
+					await adapter.run(paths, cwd, signal, onCleanupUnconfirmed),
+					paths,
+				),
+			);
+		}
 
 		let lspCheckedFiles: string[] = [];
 		if (lspAdapter) {
-			const lspResult = await lspAdapter.run(filteredFiles, cwd);
+			const lspResult = await lspAdapter.run(
+				filteredFiles,
+				cwd,
+				signal,
+				onCleanupUnconfirmed,
+			);
 			lspCheckedFiles = lspResult.checkedFiles ?? [];
 			// A failed startup can have no checked files; its attempted coverage
 			// must still prevent another validator from overriding the failure.
@@ -143,7 +179,18 @@ export function createLinterPipeline(
 							...(lspResult.toolErrorFiles ?? filteredFiles),
 						])
 					: lspCheckedFiles;
-			results.push(annotate(lspResult, scope));
+			results.push(
+				annotate(
+					{
+						...lspResult,
+						validationScope: lspResult.validationScope ?? {
+							files: filteredFiles,
+							projectRoots: [],
+						},
+					},
+					scope,
+				),
+			);
 		}
 
 		const merged = mergeValidationOutcomes({
@@ -170,7 +217,11 @@ export function createLinterPipeline(
 			return outcome;
 		}
 
-		const excerpts = await buildCodeExcerptSection(outcome.report, cwd);
+		const excerpts = await buildCodeExcerptSection(
+			outcome.report,
+			cwd,
+			outcome.validationScope,
+		);
 		return {
 			...outcome,
 			report: excerpts ? `${outcome.report}\n\n${excerpts}` : outcome.report,

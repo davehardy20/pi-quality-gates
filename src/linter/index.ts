@@ -33,8 +33,11 @@ export function createPostTurnLinter(
 		await orchestrator.shutdown(ctx);
 	});
 
-	pi.on("tool_execution_start", async (event) => {
-		orchestrator.onToolExecutionStart(event as LinterToolExecutionEvent);
+	pi.on("tool_execution_start", async (event, ctx) => {
+		await orchestrator.onToolExecutionStart(
+			event as LinterToolExecutionEvent,
+			ctx,
+		);
 	});
 
 	pi.on("tool_execution_end", async (event, ctx) => {

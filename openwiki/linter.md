@@ -36,7 +36,7 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 - Only one run at a time (`runInProgress` guard).
 - Cooldown enforced: `now - lastRunAt >= cooldownMs`. A run suppressed by cooldown is **rescheduled** (`scheduleLint`), and remaining queued files are drained after a completed run, so queued files are never silently dropped.
 - Modified files capped at `MAX_MODIFIED_FILES = 1000` (`src/linter/config-loader.ts`).
-- Only files with **affirmative successful validation** (`cleanFiles`) enter the `recentlyClean` cache, and a cached entry is only reused while the file is unchanged (same mtime+size). A file whose validator failed (tool error, or a findings result implicating it) stays **unresolved** until a later check validates it clean or the file is deleted; it is not automatically re-linted on the next turn — it is rechecked only when another edit re-queues it or a manual run includes it, and a suppressed/cooldown run drains queued files. A clean LSP result cannot override CLI findings or failed-tool coverage on the same file.
+- `cleanFiles` grants authority only when every covering validator succeeds. Every observed Pi mutation invalidates that authority, even with equal stats; pre-run snapshots and mutation epochs requeue concurrent edits. Failed coverage remains unresolved until a fresh successful check or confirmed deletion. Unchanged-file cache reuse is not performed. A clean LSP result cannot override CLI findings or failed-tool coverage.
 - Signature dedup prevents re-reporting identical findings (`lastReportedSignature`).
 
 ## Pipeline and adapter model
@@ -48,11 +48,11 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 2. Build adapters from config (or use injected test adapters).
 3. Filter out built-in ignored artifacts (`agent/plans/*.md` and `agent/plans/archive/*.md`).
 4. Group files by extension adapter.
-5. Run all extension adapters in parallel (`Promise.all`).
+5. Run extension adapters sequentially with cancellation checkpoints; owned CLI process concurrency is capped globally at four.
 6. Run LSP adapter separately on all filtered files (always last).
 7. Merge all results via `mergeValidationOutcomes`.
-8. Record `checkedFiles` routed to a validator and `skippedFiles` with no validator. Each adapter outcome is annotated with per-file `cleanFiles`/`toolErrorFiles`; a file is only cached clean when **every** validator covering it succeeded, so a clean LSP result cannot override CLI findings or missing-tool coverage.
-9. If findings: append `buildCodeExcerptSection` (code snippets around issue lines).
+8. Record `checkedFiles` routed to a validator and `skippedFiles` with no validator. Each adapter outcome is annotated with per-file `cleanFiles`/`toolErrorFiles`; a file is only marked clean when **every** validator covering it succeeded, so a clean LSP result cannot override CLI findings or missing-tool coverage.
+9. If findings: excerpt only authorized physical regular files. No-follow/nonblocking identity checks reject symlink escapes, special/oversize or changed sources. Limits: 256 KiB/file, 1 MiB total, twelve ranges, two context lines, 400 characters/line. Scratch validation remains supported; excerpts outside the context root require project scope.
 
 ### Adapter interface
 
@@ -62,7 +62,7 @@ All adapters implement `LinterAdapter` (`src/linter/adapters/types.ts`):
 interface LinterAdapter {
     readonly name: string;
     readonly key: string;  // unique dedup/grouping key
-    run(filePaths: string[], cwd: string): Promise<ValidationOutcome>;
+    run(filePaths: string[], cwd: string, signal?: AbortSignal, onCleanupUnconfirmed?: (message: string) => void): Promise<ValidationOutcome>;
 }
 ```
 
@@ -76,9 +76,9 @@ Spawns CLI linters as child processes. Three execution modes:
 | `workspace` | Groups by project root (walks up to `Cargo.toml`, `package.json`, `.tflint.hcl`, `.git`); no file args |
 | `project-root` | Groups by explicit `rootMarker`; no file args |
 
-Ruff bare/absolute `ruff`/`ruff.exe` recognizes its exact `All checks passed!` banner only with exit zero. Real exit-zero diagnostics remain findings; Ruff exits greater than one are tool errors. Wrapper commands retain generic conventions. Other diagnostics (including `gofmt -l` exit-zero findings) remain findings; silent nonzero exits, spawn failures, cancellation, overflow and timeouts are tool errors.
+Tool-specific output controls status. Ruff's exact `All checks passed!` banner with exit zero is clean; exit-zero diagnostics remain findings, and Ruff exits greater than one are tool errors. Command identity recognizes bare/absolute `ruff`/`ruff.exe`; wrapper invocations such as `python -m ruff` retain generic semantics. Existing `gofmt -l` exit-zero findings remain supported. Silent nonzero exits, spawn failures, cancellation, timeouts and output overflow are tool errors.
 
-CLI adapters now use the bounded owned runner and accept optional cancellation/cleanup notification arguments. POSIX settlement and quarantine follow the runner contract below; Windows descendants remain unverified. Adapter results carry explicit file/project scope metadata. Pipeline scope enforcement and full lifecycle cancellation integration follow in the dependent change.
+`src/linter/owned-command.ts`: 1 MiB combined output; four global process slots; TERM then KILL after 250 ms. POSIX slots await direct-child close and no executable group members (including Linux zombie-only settlement). Unconfirmed settlement after 1 second notifies and quarantines new starts until confirmation. Lifecycle cancellation returns after 1.5 seconds with ownership held; the pending lifecycle operation resumes after cleanup. Windows confirms only direct-child close; descendants remain unverified. LSP stderr retains 65,536 characters.
 
 **Biome special handling**: `BIOME_ROOT_MARKERS` (`biome.json`, `biome.jsonc`, `package.json`, `.git`) and `groupFilesByExecutionCwd` run Biome from the project root holding its config. That cwd must always contain the file: Biome aborts with an internal `ignore` crate panic (`Message: path is expected to be under the root`) when an argument lies outside its working directory, and because that crash output carries no path-localized findings the report degrades to a phantom affected file (`Affected files: Source Location: /Users/runner/.cargo/...`). When no marker root exists, the caller cwd is used only if the file lives under it, otherwise the file's own directory — so scratch files written outside any project (for example under `/tmp`) get linted rather than crashing the run.
 
@@ -91,6 +91,8 @@ CLI adapters now use the bounded owned runner and accept optional cancellation/c
 ### Markdownlint adapter (`src/linter/adapters/markdownlint.ts`)
 
 Thin adapter wrapping the markdownlint engine (`src/linter/markdownlint.ts`). The engine module handles `.markdownlintignore` discovery/filtering (via `minimatch`), violation formatting, and the default config (`{ default: true, MD013: { line_length: 120 } }`). Dynamically imports `markdownlint/promise` at call time.
+
+Markdownlint runs in-process and cannot interrupt an active library call; lifecycle ownership waits for settlement, and generation checks suppress stale results. CLI adapters additionally terminate owned child processes.
 
 ### Go adapter (`src/linter/adapters/go.ts`)
 
@@ -153,15 +155,22 @@ Defined in `src/linter/types.ts`:
 | Type | Values |
 | --- | --- |
 | `ValidationKind` | `"clean"` \| `"findings"` \| `"tool-error"` |
-| `ValidationOutcome` | `{ kind, report, affectedFiles, signature, checkedFiles?, cleanFiles?, toolErrorFiles?, hasToolErrors? }` — `cleanFiles` are affirmatively validated (cache-safe); `toolErrorFiles`/`hasToolErrors` mark failed tool coverage that must survive composition |
+| `ValidationOutcome` | `{ kind, report, affectedFiles, signature, validationScope?, projectValidations?, checkedFiles?, cleanFiles?, toolErrorFiles?, hasToolErrors? }` — `cleanFiles` are affirmatively validated (authoritative); `toolErrorFiles`/`hasToolErrors` mark failed tool coverage that must survive composition |
+| `ValidationScope` / `ProjectValidation` | Physical file/project scope and project-root/validator success identity |
 | `ReportMode` | `"report-only"` \| `"auto-follow-up"` |
 | `CombinedValidationOutcome` | Extends `ValidationOutcome` with `reportMode`, required `checkedFiles`, and `skippedFiles` |
 
 Merging logic (`src/linter/outcome-merger.ts`): `findings > tool-error > clean`. If any findings exist, the merged kind is `findings`; tool-errors are appended to the findings report, and a validator that returns a non-clean kind with an empty report gets a synthetic `Validator returned <kind> without diagnostics.` line so failures are never silent.
 
-The pipeline derives coverage after adapter execution. Status and findings summaries use `checkedFiles` for the checked count and report `skippedFiles` separately. Only `cleanFiles` (every covering validator succeeded) enter the `recentlyClean` cache.
+The pipeline derives coverage after adapter execution. Status and findings summaries use `checkedFiles` for the checked count and report `skippedFiles` separately. Only `cleanFiles` (every covering validator succeeded) can clear unresolved file coverage.
 
 The orchestrator additionally keeps an **unresolved map** across turns: files that were checked but not affirmatively clean (findings, tool errors, or failed LSP coverage) keep their per-file diagnostic blocks (`retainFileReport` in `src/linter/report-builder.ts`) and are re-presented on subsequent runs until they validate clean; a deleted file is dropped from the map, and its removal re-queues it if the deletion itself is a modification. Unresolved state is persisted in the `post-turn-linter-status` session entries and restored on `initialize`/`session_tree` (branch navigation re-initializes from the newly active branch; a `clean` status entry resets it). Status messages report `unresolvedFiles` with `{ file, kind, toolError }`. A `generation` counter cancels in-flight reporting, fix turns and deferred timers when the session re-initializes or shuts down.
+
+`ctx.cwd` binds paths/config/runs; process cwd is a legacy fallback. Pre-run stats plus mutation generations requeue pending/concurrent Pi edits, even with equal stats. External timestamp-preserving writes are not content-monitored. Unrelated diagnostics cannot clean inputs. Project findings retain `projects: [{root,key}]` in `unresolvedFiles`; only that physical project/validator succeeding clears them. Those files are not individually counted as checked.
+
+Submitted-file failures retain `requiresFileCheck` alongside project identities. A later project-only success cannot clear their file-local failures; fresh affirmative file coverage is also required. Persisted entries without the flag conservatively require a fresh file check.
+
+A root-bound initialization promise survives held-cleanup retries. Pi awaits extension tool events; those callbacks resume after initialization finishes, preserving start/end path reconstruction and routing large events through normal bounded overflow handling. Superseded initialization intents and branch navigation cannot promote mutations into their successor; start paths carried through held cleanup belong only to their exact resumed intent.
 
 ## Core shim (`src/linter/core.ts`)
 
@@ -184,7 +193,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 1. Only one lint run at a time (`runInProgress` guard).
 2. Cooldown enforced before turn-end runs; suppressed or leftover queued files are rescheduled and drained, never dropped.
 3. Modified files capped at 1000.
-4. Only affirmatively validated files (`cleanFiles`) are cached as clean; files with failed tool coverage stay unresolved until a later successful check or deletion; skipped files are never cached as clean.
+4. Only affirmatively validated files (`cleanFiles`) clear unresolved coverage; files with failed tool coverage stay unresolved until a later successful check or deletion; skipped files never establish clean authority.
 5. Signature dedup prevents re-reporting identical findings.
 6. LSP adapter always runs after extension adapters and receives all filtered files; its failed coverage is retained even when another validator is clean.
 7. Sidecar files written atomically with `mode: 0o600`; secrets always redacted.
@@ -215,8 +224,8 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/index.ts` | Extension registration entry point |
 | `src/linter/orchestrator.ts` | Central state machine: lifecycle, events, commands, state |
 | `src/linter/pipeline.ts` | Adapter orchestration and execution |
-| `src/linter/linux-process-group.ts` | Bounded Linux process-state observation; zombie-only groups have no executable members |
-| `src/linter/owned-command.ts` | Bounded CLI runner; Linux zombie-only groups count as terminated; lifecycle integration follows separately |
+| `src/linter/linux-process-group.ts` | Bounded Linux state observation; zombie-only groups have no executable members |
+| `src/linter/owned-command.ts` | Bounded cancellable CLI ownership, settlement and quarantine |
 | `src/linter/config-loader.ts` | Configuration loading and JSONC parsing |
 | `src/linter/types.ts` | Core type definitions |
 | `src/linter/core.ts` | Deprecated backward-compatibility re-export shim |
@@ -231,4 +240,4 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/adapters/markdownlint.ts` | Markdownlint adapter wrapper |
 | `src/linter/adapters/lsp.ts` | LSP diagnostics adapter |
 
-The standalone runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. CLI adapters use this runner; full lifecycle integration follows in a dependent change.
+The runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. Pipeline and lifecycle hooks propagate cancellation to this runner.

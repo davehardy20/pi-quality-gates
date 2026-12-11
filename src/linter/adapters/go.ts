@@ -52,10 +52,12 @@ export function createGoAdapter(
 		run: async (
 			filePaths: string[],
 			cwd: string,
+			signal?: AbortSignal,
+			onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
 		): Promise<ValidationOutcome> => {
 			const results = await Promise.all([
-				gofmt.run(filePaths, cwd),
-				goVet.run(filePaths, cwd),
+				gofmt.run(filePaths, cwd, signal, onCleanupUnconfirmed),
+				goVet.run(filePaths, cwd, signal, onCleanupUnconfirmed),
 			]);
 			return mergeValidationOutcomes({
 				reportMode: "report-only",
