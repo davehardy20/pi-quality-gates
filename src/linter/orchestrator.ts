@@ -404,6 +404,29 @@ export function createLinterOrchestrator(
 		}
 	>();
 	let generation = 0;
+	type InitializationIntent = {
+		root: string;
+		generation: number;
+		completed: boolean;
+		held: boolean;
+		carriedPending: Map<string, string[]>;
+		ready: Promise<void>;
+		release: () => void;
+	};
+	let initializing: InitializationIntent | null = null;
+	async function awaitInitialization(
+		root: string,
+		intent: InitializationIntent,
+	): Promise<boolean> {
+		await intent.ready;
+		return (
+			intent.completed &&
+			intent.generation === generation &&
+			!initializing &&
+			!state.shutDown &&
+			root === cwd()
+		);
+	}
 	let activeRun: { abort: AbortController; settled: Promise<unknown> } | null =
 		null;
 	async function cancelActiveRun(
@@ -911,13 +934,68 @@ export function createLinterOrchestrator(
 		safeSetStatus(ctx, "post-turn-linter: findings reported");
 	}
 
-	async function initialize(ctx: ExtensionContext): Promise<void> {
+	async function initialize(
+		ctx: ExtensionContext,
+		existing?: InitializationIntent,
+		preservePending = true,
+	): Promise<void> {
+		let intent = existing;
+		if (!intent) {
+			let release!: () => void;
+			const ready = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			intent = {
+				root: resolve(ctx.cwd || process.cwd()),
+				generation: 0,
+				completed: false,
+				held: false,
+				carriedPending: new Map(
+					preservePending
+						? [...pendingRoots].flatMap(([id, pending]) => {
+								const files = state.pendingToolFiles.get(id);
+								return files &&
+									pending.root === resolve(ctx.cwd || process.cwd()) &&
+									pending.generation === generation
+									? [[id, files] as const]
+									: [];
+							})
+						: [],
+				),
+				ready,
+				release,
+			};
+			const prior = initializing;
+			initializing = intent;
+			prior?.carriedPending.clear();
+			prior?.release();
+		}
+		if (initializing !== intent) return;
+		try {
+			await initializeOwned(ctx, intent);
+		} catch (error) {
+			if (initializing === intent) {
+				state.shutDown = true;
+				initializing = null;
+				intent.release();
+			}
+			throw error;
+		}
+	}
+	async function initializeOwned(
+		ctx: ExtensionContext,
+		intent: InitializationIntent,
+	): Promise<void> {
 		const initGeneration = ++generation;
+		intent.generation = initGeneration;
 		state.shutDown = true;
 		cancelDeferredLint();
-		if (!(await cancelActiveRun(ctx, () => initialize(ctx)))) return;
+		if (!(await cancelActiveRun(ctx, () => initialize(ctx, intent)))) {
+			intent.held = true;
+			return;
+		}
 		if (generation !== initGeneration) return;
-		activeRoot = resolve(ctx.cwd || process.cwd());
+		activeRoot = intent.root;
 		editVersions.clear();
 		pendingRoots.clear();
 		const config = await deps.loadLinterConfig(cwd());
@@ -1000,16 +1078,32 @@ export function createLinterOrchestrator(
 		);
 
 		safeSetStatus(ctx, "post-turn-linter: ready");
+		if (initializing === intent) {
+			if (intent.held) {
+				for (const [id, files] of intent.carriedPending) {
+					state.pendingToolFiles.set(id, files);
+					pendingRoots.set(id, { root: intent.root, generation });
+				}
+			}
+			intent.carriedPending.clear();
+			intent.completed = true;
+			initializing = null;
+			intent.release();
+		}
 	}
 
 	async function onSessionTree(ctx: ExtensionContext): Promise<void> {
 		// Branch navigation changes the persisted validation authority too.
 		// Reset timers/epochs before restoring the newly active branch.
-		await initialize(ctx);
+		await initialize(ctx, undefined, false);
 	}
 
 	async function shutdown(ctx: ExtensionContext): Promise<void> {
 		state.shutDown = true;
+		const intent = initializing;
+		initializing = null;
+		intent?.carriedPending.clear();
+		intent?.release();
 		generation += 1;
 		cancelDeferredLint();
 		if (!(await cancelActiveRun(ctx, () => shutdown(ctx)))) return;
@@ -1029,9 +1123,16 @@ export function createLinterOrchestrator(
 		event: LinterToolExecutionEvent,
 		ctx?: ExtensionContext,
 	): Promise<void> {
-		if (ctx?.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
 		const root = resolve(ctx?.cwd || cwd());
 		const filePaths = detectModifiedFilesFromToolEvent(event, root);
+		let transition = initializing;
+		if (ctx?.cwd && root !== cwd() && transition?.root !== root) {
+			const operation = initialize(ctx);
+			transition = initializing;
+			await operation;
+		}
+		if (transition && !(await awaitInitialization(root, transition))) return;
+		if (state.shutDown || root !== cwd()) return;
 		if (filePaths.length === 0) return;
 		for (const file of filePaths) invalidate(file);
 		state.pendingToolFiles.set(event.toolCallId, filePaths);
@@ -1043,12 +1144,21 @@ export function createLinterOrchestrator(
 		ctx: ExtensionContext,
 	): Promise<void> {
 		const root = resolve(ctx.cwd || cwd());
-		const pendingRoot = pendingRoots.get(event.toolCallId);
+		const transition = initializing;
+		const priorRoot = pendingRoots.get(event.toolCallId);
+		const priorFiles = state.pendingToolFiles.get(event.toolCallId);
+		const resultFiles = detectModifiedFilesFromToolResult(event, root);
+		const ready = transition
+			? await awaitInitialization(root, transition)
+			: !state.shutDown;
+		const pendingRoot = pendingRoots.get(event.toolCallId) ?? priorRoot;
 		pendingRoots.delete(event.toolCallId);
 		if (
+			!ready ||
 			root !== cwd() ||
 			(pendingRoot &&
-				(pendingRoot.root !== root || pendingRoot.generation !== generation))
+				(pendingRoot.root !== root ||
+					(!transition && pendingRoot.generation !== generation)))
 		) {
 			state.pendingToolFiles.delete(event.toolCallId);
 			safeNotify(
@@ -1058,13 +1168,13 @@ export function createLinterOrchestrator(
 			);
 			return;
 		}
-		const resultFiles = detectModifiedFilesFromToolResult(event, root);
 		let filePaths: string[];
 		if (resultFiles) {
 			state.pendingToolFiles.delete(event.toolCallId);
 			filePaths = resultFiles;
 		} else {
-			filePaths = state.pendingToolFiles.get(event.toolCallId) ?? [];
+			filePaths =
+				state.pendingToolFiles.get(event.toolCallId) ?? priorFiles ?? [];
 			state.pendingToolFiles.delete(event.toolCallId);
 		}
 		for (const file of filePaths) invalidate(file);
@@ -1091,7 +1201,14 @@ export function createLinterOrchestrator(
 	}
 
 	async function onTurnEnd(ctx: ExtensionContext): Promise<void> {
-		if (ctx.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
+		const root = resolve(ctx.cwd || cwd());
+		let transition = initializing;
+		if (ctx.cwd && root !== cwd() && transition?.root !== root) {
+			const operation = initialize(ctx);
+			transition = initializing;
+			await operation;
+		}
+		if (transition && !(await awaitInitialization(root, transition))) return;
 		if (state.runInProgress) return;
 		if (state.shutDown) return;
 		if (state.modifiedFiles.size === 0) return;

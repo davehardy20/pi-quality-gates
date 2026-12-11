@@ -640,6 +640,168 @@ describe("post-turn linter state transitions", () => {
 		expect(f.messages).toEqual([]);
 	});
 
+	it.each(["during", "before-wait", "before-resume", "branch"])(
+		"preserves a write across held initialization (%s)",
+		async (phase) => {
+			const before = phase !== "during";
+			vi.useFakeTimers();
+			let finish!: (value: CombinedValidationOutcome) => void;
+			let first = true;
+			const f = await fixture(
+				async (files) => {
+					if (first) {
+						first = false;
+						return new Promise((resolve) => {
+							finish = resolve;
+						});
+					}
+					return clean(files);
+				},
+				0,
+				{ cwd: "/repo" },
+			);
+			const old = f.turn([a]);
+			await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+			const start = {
+				toolCallId: "deferred-write",
+				toolName: "write",
+				args: { path: b },
+			};
+			if (before)
+				await f.orchestrator.onToolExecutionStart(start, f.ctx as never);
+			const initializing =
+				phase === "branch"
+					? f.orchestrator.onSessionTree(f.ctx as never)
+					: f.orchestrator.initialize(f.ctx as never);
+			await vi.advanceTimersByTimeAsync(1500);
+			await initializing;
+			if (phase === "before-resume" || phase === "branch") {
+				finish(clean([a]));
+				await old;
+				await vi.waitFor(() =>
+					expect(f.orchestrator.getStateSnapshot().runInProgress).toBe(false),
+				);
+			}
+			let accepted = false;
+			const write = (async () => {
+				if (!before)
+					await f.orchestrator.onToolExecutionStart(start, f.ctx as never);
+				await f.orchestrator.onToolExecutionEnd(
+					{ toolCallId: start.toolCallId },
+					f.ctx as never,
+				);
+				accepted = true;
+			})();
+			await Promise.resolve();
+			const acceptedEarly = accepted;
+			finish(clean([a]));
+			await old;
+			await write;
+			if (phase === "branch") {
+				expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(0);
+				await f.orchestrator.shutdown(f.ctx as never);
+				return;
+			}
+			if (phase !== "before-resume") expect(acceptedEarly).toBe(false);
+			expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(f.runChecks.mock.calls[1]?.[0]).toEqual([b]);
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+	it.each([false, true])(
+		"resumes deferred mutations only for their exact latest intent (same root: %s)",
+		async (sameRoot) => {
+			vi.useFakeTimers();
+			let finish!: (value: CombinedValidationOutcome) => void;
+			let first = true;
+			const f = await fixture(
+				async (files) => {
+					if (first) {
+						first = false;
+						return new Promise((resolve) => {
+							finish = resolve;
+						});
+					}
+					return clean(files);
+				},
+				0,
+				{ cwd: "/repo" },
+			);
+			const old = f.turn([a]);
+			await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+			await f.orchestrator.onToolExecutionStart(
+				{ toolCallId: "pre-hold", toolName: "write", args: { path: b } },
+				f.ctx as never,
+			);
+			const init = f.orchestrator.initialize(f.ctx as never);
+			await vi.advanceTimersByTimeAsync(1500);
+			await init;
+			const oldEdit = f.orchestrator.onToolExecutionEnd(
+				{
+					toolCallId: "old-context",
+					result: { details: { modifiedFiles: [b] } },
+				},
+				f.ctx as never,
+			);
+			const other = { ...f.ctx, cwd: sameRoot ? "/repo" : "/other" };
+			const newer = f.orchestrator.initialize(other as never);
+			await vi.advanceTimersByTimeAsync(1500);
+			await newer;
+			const fresh = `${other.cwd}/fresh.ts`;
+			const newEdit = f.orchestrator.onToolExecutionEnd(
+				{
+					toolCallId: "new-context",
+					result: { details: { modifiedFiles: [fresh] } },
+				},
+				other as never,
+			);
+			finish(clean([a]));
+			await old;
+			await Promise.all([oldEdit, newEdit]);
+			await f.orchestrator.onToolExecutionEnd(
+				{ toolCallId: "pre-hold" },
+				other as never,
+			);
+			await f.orchestrator.onTurnEnd(other as never);
+			expect(f.runChecks.mock.calls[1]?.[0]).toEqual([fresh]);
+			await f.orchestrator.shutdown(other as never);
+		},
+	);
+
+	it("settles deferred tool callbacks on shutdown without accepting mutations", async () => {
+		vi.useFakeTimers();
+		let finish!: (value: CombinedValidationOutcome) => void;
+		const f = await fixture(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			0,
+			{ cwd: "/repo" },
+		);
+		const running = f.turn([a]);
+		await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+		const init = f.orchestrator.initialize(f.ctx as never);
+		await vi.advanceTimersByTimeAsync(1500);
+		await init;
+		const waiting = f.orchestrator.onToolExecutionEnd(
+			{
+				toolCallId: "shutdown-wait",
+				result: { details: { modifiedFiles: [b] } },
+			},
+			f.ctx as never,
+		);
+		const stopping = f.orchestrator.shutdown(f.ctx as never);
+		await waiting;
+		finish(clean([a]));
+		await running;
+		await stopping;
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(0);
+		expect(f.messages).toEqual([]);
+	});
+
 	it("does not publish late lint completion after shutdown", async () => {
 		let finish!: (value: CombinedValidationOutcome) => void;
 		const f = await fixture(

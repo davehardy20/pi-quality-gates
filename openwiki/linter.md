@@ -170,6 +170,8 @@ The orchestrator additionally keeps an **unresolved map** across turns: files th
 
 Submitted-file failures retain `requiresFileCheck` alongside project identities. A later project-only success cannot clear their file-local failures; fresh affirmative file coverage is also required. Persisted entries without the flag conservatively require a fresh file check.
 
+A root-bound initialization promise survives held-cleanup retries. Pi awaits extension tool events; those callbacks resume after initialization finishes, preserving start/end path reconstruction and routing large events through normal bounded overflow handling. Superseded initialization intents and branch navigation cannot promote mutations into their successor; start paths carried through held cleanup belong only to their exact resumed intent.
+
 ## Core shim (`src/linter/core.ts`)
 
 A transitional re-export module for backward compatibility during refactoring. Re-exports symbols from `config-loader.ts`, `outcome-merger.ts`, `pipeline.ts`, `report-builder.ts`, and `markdownlint.ts`. Contains `@deprecated` functions (`runQueuedLintChecks`, `groupFilesByLinter`) — new code should import from the smaller modules directly.
