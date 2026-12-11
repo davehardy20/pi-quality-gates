@@ -33,12 +33,13 @@ function fixture(mode: string) {
 		`
 const fs=require('node:fs');const mode=${JSON.stringify(mode)};const log=${JSON.stringify(log)};
 fs.appendFileSync(log,JSON.stringify({pid:process.pid})+'\\n');
+if(mode==='noisy-start')process.stderr.write('S'.repeat(1024*1024)+'QG_STDERR_TAIL');
 if(mode==='hang-start'||mode==='hang-stop') process.on('SIGTERM',()=>{});
 function send(value){const json=JSON.stringify(value);process.stdout.write('Content-Length: '+Buffer.byteLength(json)+'\\r\\n\\r\\n'+json);}
 let opened=0;
 function receive(value){
  fs.appendFileSync(log,JSON.stringify(value)+'\\n');
- if(value.method==='initialize'){if(mode!=='hang-start')send({jsonrpc:'2.0',id:value.id,result:{capabilities:{textDocumentSync:1}}});}
+ if(value.method==='initialize'){if(mode!=='hang-start'&&mode!=='noisy-start')send({jsonrpc:'2.0',id:value.id,result:{capabilities:{textDocumentSync:1}}});}
  if(value.method==='shutdown'){if(mode!=='hang-stop')send({jsonrpc:'2.0',id:value.id,result:null});}
  if(value.method==='exit')process.exit(0);
  if(value.method==='textDocument/didOpen'||value.method==='textDocument/didChange'){
@@ -198,6 +199,20 @@ describe("current versioned LSP evidence over real JSON-RPC", () => {
 		const { outcome } = await check("crash");
 		expect(outcome.kind).toBe("tool-error");
 		expect(outcome.cleanFiles).toEqual([]);
+	});
+	it("retains only a bounded stderr tail during failed startup", async () => {
+		const f = fixture("noisy-start");
+		let message = "";
+		try {
+			await f.client.start();
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			message = error.message;
+		}
+		expect(message).toContain("QG_STDERR_TAIL");
+		expect(message.length).toBeLessThan(70000);
+		expect(f.client.isAlive()).toBe(false);
+		expect(() => process.kill(f.events()[0].pid, 0)).toThrow();
 	});
 	it("cancels initialization and confirms the TERM-resistant process is dead", async () => {
 		const f = fixture("hang-start");
