@@ -78,6 +78,14 @@ async function run(
 ) {
 	const cwd = root();
 	const state = createPrGateState();
+	let clock = 0;
+	if (mode === "expire-after-stamp") {
+		const stamp = state.tokens.stampPass.bind(state.tokens);
+		state.tokens.stampPass = (token) => {
+			stamp(token);
+			clock = 100_000_000;
+		};
+	}
 	const controller = new AbortController();
 	let directory: string | undefined;
 	const observed = captureTerminalAssessment(text(status), clean);
@@ -126,9 +134,14 @@ async function run(
 		},
 	);
 	const dispatch = createDispatchFixture({
+		now: () => clock,
 		getBaseRef: () => "master",
 		verifyRef: () => true,
-		isWorktreeClean: () => true,
+		isWorktreeClean: () => {
+			if (mode === "expire-before-stamp" && reviewer.mock.calls.length)
+				clock = 100_000_000;
+			return true;
+		},
 		listChangedFiles: async () => ["test/example.test.mjs"],
 		applyDiffFilters: async (files) => files,
 		countDiffLines: async () => 1,
@@ -151,6 +164,32 @@ async function run(
 }
 
 describe("proof-blocked terminal assessment retention", () => {
+	it("post-stamp deadline expiry cannot contradict or poison the exact valid token outcome", async () => {
+		const value = await run("PASS", "PASS", "expire-after-stamp");
+		expect(value.state.tokens.hasPass(DISPATCH_HEAD_SHA)).toBe(true);
+		expect(value.result.stamped).toBe(true);
+		expect(value.result.outcome).toMatchObject({
+			publishEligible: true,
+			reviewStatus: "PASS",
+			validationStatus: "PASS",
+			blockingFindingCount: 0,
+		});
+		expect(cachedReviewOutcome(value.state, DISPATCH_HEAD_SHA)).toEqual({
+			...value.result.outcome,
+			decisionSource: "CACHED_EXACT_HEAD_TOKEN",
+		});
+	});
+	it("expiry before the existing stamp check remains blocked with no token", async () => {
+		const value = await run("PASS", "PASS", "expire-before-stamp");
+		expect(value.state.tokens.size).toBe(0);
+		expect(value.result.stamped).toBe(false);
+		expect(value.result.outcome).toMatchObject({
+			publishEligible: false,
+			reviewStatus: "CANNOT_REVIEW",
+			validationStatus: "NOT_RUN",
+		});
+	});
+
 	it("failed discard after abort hands pending ownership to the coordinator instead of releasing it", async () => {
 		const value = await run("PASS", "NOT_RUN", "discard-failure");
 		expect(value.result).toMatchObject({

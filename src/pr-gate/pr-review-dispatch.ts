@@ -899,9 +899,12 @@ export function createPrReviewDispatch(
 		if (result.outcome?.decisionSource === "CACHED_EXACT_HEAD_TOKEN")
 			return result;
 		facts.cancelled = Boolean(input.signal?.aborted);
-		facts.timedOut ||= Boolean(
-			facts.deadline && facts.deadline.remainingMs() <= 0,
-		);
+		// The existing stamp sink already checked its authorization deadline.
+		// A later clock tick must not contradict that decision in observations/cache.
+		if (!result.stamped)
+			facts.timedOut ||= Boolean(
+				facts.deadline && facts.deadline.remainingMs() <= 0,
+			);
 		if ((facts.cancelled || facts.timedOut) && facts.assessmentSidecar) {
 			try {
 				await facts.assessmentSidecar.discard();
@@ -929,6 +932,7 @@ export function createPrReviewDispatch(
 			result.stamped &&
 			!result.blocked &&
 			!facts.cancelled &&
+			!facts.timedOut &&
 			facts.headSha
 		) {
 			const token = input.state.tokens.get(facts.headSha);
