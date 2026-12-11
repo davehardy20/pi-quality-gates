@@ -45,7 +45,7 @@ sessions, and refuses real socket connections. The simulated provider asserts
 the exact twelve advertised tools (no implicit `api`, discovery, edit or shell
 tools), no discovered AGENTS context, successful read/safe-tool execution,
 rejection of a safe-tool call outside the captured root, and rejection of a
-hallucinated `bash` call. It then returns a fixed report through the real SDK's
+hallucinated `bash` call. It also checks the admitted SDK's awaited listener/tool-event boundary used for linter initialization backpressure. It then returns a fixed report through the real SDK's
 stream/event lifecycle and checks successful worker completion and the exact
 reported SDK version. A poison project extension and discarded safe-tools
 lifecycle hook detect ambient loading. No real safe command, provider request or
