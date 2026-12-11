@@ -342,3 +342,11 @@ An eventual evaluator owner must additionally await immutable capture cleanup,
 assessment discard and its own temporary failure-directory removal before saving
 sanitized results or starting a successor. Temporary diagnostic writes are possible;
 there is no no-disk-writes claim. Live evaluation remains a separate opt-in step.
+
+### Optional synthetic reviewer fixtures
+
+`npm run test:evaluation-fixtures` builds the owner workflow and validates ten
+fresh, deterministic synthetic repositories through the actual built safe-tools
+runners. It makes no model requests and does not assess review quality. See
+[Reviewer evaluation](review-evaluation.md) for toolchain copying, label isolation,
+cleanup and the separately gated live evaluation plan.
