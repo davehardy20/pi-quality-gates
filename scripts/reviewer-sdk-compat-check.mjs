@@ -62,34 +62,71 @@ const report =
 
 // Linter initialization applies backpressure at this deliberately admitted SDK
 // boundary. Verify the real listener plus the known start/extension call sites.
-test(`Pi ${metadata.version}: awaited tool event boundary`, { timeout: 3000 }, async () => {
-	const corePackage = findPackageJSON("@earendil-works/pi-agent-core", pathToFileURL(join(sdkRoot, "package.json")));
+test(`Pi ${metadata.version}: awaited tool event boundary`, {
+	timeout: 3000,
+}, async () => {
+	const corePackage = findPackageJSON(
+		"@earendil-works/pi-agent-core",
+		pathToFileURL(join(sdkRoot, "package.json")),
+	);
 	assert.ok(corePackage);
 	const coreDist = join(dirname(corePackage), "dist");
-	const { Agent } = await import(pathToFileURL(join(coreDist, "agent.js")).href);
-	const agent = new Agent({ streamFn: () => { throw new Error("No model stream in event contract"); } });
+	const { Agent } = await import(
+		pathToFileURL(join(coreDist, "agent.js")).href
+	);
+	const agent = new Agent({
+		streamFn: () => {
+			throw new Error("No model stream in event contract");
+		},
+	});
 	agent.activeRun = { abortController: new AbortController() };
 	let release;
-	const held = new Promise(resolve => { release = resolve; });
+	const held = new Promise((resolve) => {
+		release = resolve;
+	});
 	let entered = false;
 	let completed = false;
-	const unsubscribe = agent.subscribe(async () => { entered = true; await held; completed = true; });
+	const unsubscribe = agent.subscribe(async () => {
+		entered = true;
+		await held;
+		completed = true;
+	});
 	try {
-		const delivery = agent.processEvents({type: "tool_execution_start", toolCallId: "contract", toolName: "write", args: {}});
+		const delivery = agent.processEvents({
+			type: "tool_execution_start",
+			toolCallId: "contract",
+			toolName: "write",
+			args: {},
+		});
 		await Promise.resolve();
 		assert.equal(entered, true);
 		assert.equal(completed, false);
 		release();
 		await delivery;
 		assert.equal(completed, true);
-	} finally { release(); unsubscribe(); agent.activeRun = undefined; }
+	} finally {
+		release();
+		unsubscribe();
+		agent.activeRun = undefined;
+	}
 	const loop = readFileSync(join(coreDist, "agent-loop.js"), "utf8");
-	assert.equal([...loop.matchAll(/await emit\(\{\s*type: "tool_execution_start"/g)].length, 3);
-	const session = readFileSync(join(sdkRoot, "dist/core/agent-session.js"), "utf8");
+	assert.equal(
+		[...loop.matchAll(/await emit\(\{\s*type: "tool_execution_start"/g)].length,
+		3,
+	);
+	const session = readFileSync(
+		join(sdkRoot, "dist/core/agent-session.js"),
+		"utf8",
+	);
 	assert.match(session, /await this\._emitExtensionEvent\(event\)/);
 	for (const type of ["tool_execution_start", "tool_execution_end"]) {
-		const block = session.slice(session.indexOf(`else if (event.type === "${type}")`));
-		assert.match(block.split(/\n        }/)[0], /await this\._extensionRunner\.emit\(extensionEvent\)/);
+		const block = session.slice(
+			session.indexOf(`else if (event.type === "${type}")`),
+		);
+		assert.match(
+			block.split(/\n {8}}/)[0],
+			/await this\._extensionRunner\.emit\(extensionEvent\)/,
+		);
 	}
 });
 
