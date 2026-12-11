@@ -11,6 +11,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/linter/config-loader.js";
 import { createLinterOrchestrator } from "../src/linter/orchestrator.js";
+import {
+	createOverflowLedger,
+	type OverflowLedger,
+} from "../src/linter/overflow-ledger.js";
+import { createOverflowQueueStore } from "../src/linter/overflow-queue.js";
 import { createLinterPipeline } from "../src/linter/pipeline.js";
 import type { CombinedValidationOutcome } from "../src/linter/types.js";
 import { isLinterClean } from "../src/pr-gate/pr-review-dispatch.js";
@@ -34,12 +39,27 @@ const findings = (files: string[]): CombinedValidationOutcome => ({
 	signature: "finding",
 });
 
-afterEach(() => vi.useRealTimers());
+const queueRoots: string[] = [];
+function queueLedger() {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "qg-state-queue-")));
+	queueRoots.push(root);
+	return createOverflowLedger(createOverflowQueueStore(join(root, "queue")));
+}
+afterEach(() => {
+	vi.useRealTimers();
+	for (const root of queueRoots.splice(0))
+		rmSync(root, { recursive: true, force: true });
+});
 
 async function fixture(
 	run: (files: string[]) => Promise<CombinedValidationOutcome>,
 	cooldownMs = 0,
-	options?: { cwd?: string; stat?: () => { mtimeMs: number; size: number } },
+	options?: {
+		cwd?: string;
+		overflowLedger?: OverflowLedger;
+		stat?: () => { mtimeMs: number; size: number };
+		exists?: () => boolean;
+	},
 ) {
 	const messages: Array<{
 		customType?: string;
@@ -73,7 +93,8 @@ async function fixture(
 			) => commands.set(name, command),
 		} as never,
 		{
-			existsSync: () => true,
+			existsSync: options?.exists ?? (() => true),
+			overflowLedger: options?.overflowLedger,
 			loadLinterConfig: async (root) => {
 				roots.push(root);
 				return {
@@ -261,6 +282,188 @@ describe("post-turn linter state transitions", () => {
 		await f.turn([other]);
 		expect(isLinterClean(f.ctx as never)).toBe(false);
 		await f.turn([local]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it("drains a 1001-path event in bounded batches without an intermediate clean status", async () => {
+		vi.useFakeTimers();
+		const files = Array.from(
+			{ length: 1001 },
+			(_, i) => `/repo/${String(i).padStart(4, "0")}.ts`,
+		);
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+		});
+		await f.queue(files);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1000);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[0]?.[0]).toHaveLength(1000);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[1]?.[0]).toHaveLength(1);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+	it("restores pending overflow for its root and never merges another root's obligations", async () => {
+		vi.useFakeTimers();
+		const files = Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`);
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+		});
+		await f.queue(files);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onSessionTree(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		f.ctx.cwd = "/other";
+		await f.orchestrator.initialize(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+		f.ctx.cwd = "/repo";
+		await f.orchestrator.initialize(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+	it("retains failed overflow coverage and retries only after fresh positive validation", async () => {
+		vi.useFakeTimers();
+		let fail = true;
+		const files = Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`);
+		const f = await fixture(
+			async (paths) =>
+				fail
+					? {
+							...clean(paths),
+							kind: "tool-error",
+							report: "engine unavailable",
+							cleanFiles: [],
+							toolErrorFiles: paths,
+							hasToolErrors: true,
+						}
+					: clean(paths),
+			0,
+			{ cwd: "/repo", overflowLedger: queueLedger() },
+		);
+		await f.queue(files);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(0);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		fail = false;
+		await f.manual("--retry-overflow --no-fix");
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.manual("--retry-overflow --no-fix");
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+	it("keeps a later same-stat overflow edit unresolved after the older run completes", async () => {
+		vi.useFakeTimers();
+		let finish!: (value: CombinedValidationOutcome) => void;
+		let first = true;
+		const files = Array.from(
+			{ length: 1001 },
+			(_, i) => `/repo/${String(i).padStart(4, "0")}.ts`,
+		);
+		const f = await fixture(
+			async (paths) => {
+				if (first) {
+					first = false;
+					return new Promise((resolve) => {
+						finish = resolve;
+					});
+				}
+				return clean(paths);
+			},
+			0,
+			{ cwd: "/repo", overflowLedger: queueLedger() },
+		);
+		await f.queue(files);
+		const run = f.orchestrator.onTurnEnd(f.ctx as never);
+		await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+		await f.queue([files[0]]);
+		finish(clean(files.slice(0, 1000)));
+		await run;
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(
+			f.orchestrator.getStateSnapshot().overflow?.remaining,
+		).toBeGreaterThan(1);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it("requires complete hard-cap recovery including later mutation epochs", async () => {
+		vi.useFakeTimers();
+		const files = Array.from(
+			{ length: 10001 },
+			(_, i) => `/repo/${String(i).padStart(5, "0")}.ts`,
+		);
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+		});
+		await f.queue(files);
+		await f.queue([b]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "qg-manifest-")));
+		queueRoots.push(dir);
+		const manifest = join(dir, "recovery.jsonl");
+		writeFileSync(
+			manifest,
+			`${files.map((file) => JSON.stringify(file)).join("\n")}\n`,
+		);
+		await f.manual(`--recover-overflow=${manifest} --no-fix`);
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(10002);
+		writeFileSync(
+			manifest,
+			files.map((file) => JSON.stringify(file)).join("\n") +
+				'\n{"epoch":true}\n' +
+				JSON.stringify(b) +
+				"\n",
+		);
+		await f.manual(`--recover-overflow=${manifest} --no-fix`);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		for (let i = 0; i < 11; i++) await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		expect(
+			f.runChecks.mock.calls.every(([paths]) => paths.length <= 1000),
+		).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+	it("does not mistake permission failures for confirmed overflow deletion", async () => {
+		vi.useFakeTimers();
+		let mode = "present";
+		const files = Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`);
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+			exists: () => mode === "present",
+			stat: () => {
+				if (mode !== "present")
+					throw Object.assign(new Error("unavailable"), {
+						code: mode === "permission" ? "EACCES" : "ENOENT",
+					});
+				return { mtimeMs: 1, size: 1 };
+			},
+		});
+		await f.queue(files);
+		mode = "permission";
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1001);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		mode = "deleted";
+		await f.manual("--retry-overflow --no-fix");
+		await f.manual("--retry-overflow --no-fix");
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
 		expect(isLinterClean(f.ctx as never)).toBe(true);
 		await f.orchestrator.shutdown(f.ctx as never);
 	});

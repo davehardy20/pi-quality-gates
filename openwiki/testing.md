@@ -120,6 +120,8 @@ Files with 2-space indent (biome.json override):
 | `test/sidecar.test.ts` | Integration | Secret redaction, sidecar write with metadata, recovery modes (metadata/preview/slice/full), session ID derivation, recovery arg parsing, env-var sidecar directory. Real filesystem I/O. |
 | `test/lsp-auto-installer-characterization.test.ts` | Characterization | `installLanguageServer` observable fallback chain: existing binary, rustup for rust-analyzer, `go install` for gopls, npm global install, local project install (lockfile-detected package manager: bun/pnpm/yarn/npm), undefined on unsupported/failed. Skipped on Windows; controls `PATH` with temp dirs and fake executables. |
 
+`linter-overflow-ledger.test.ts` covers bounded persistent epochs, concurrent transitions, digest-bound replay and retirement debt. State tests cover 1,001-file drains, hard-cap recovery including later mutations, root/session restore and confirmed deletion versus access failure.
+
 ### PR gate tests
 
 | File | Type | Coverage |

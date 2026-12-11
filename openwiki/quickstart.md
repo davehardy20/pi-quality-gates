@@ -123,6 +123,7 @@ Formatting/linting is via Biome (config in `/biome.json`); the `npm run lint` sc
 ## Documentation map
 
 - [Architecture](architecture.md) — Extension model, module dependency graph, shared modules, how the two subsystems interact.
+- [Overflow recovery](linter-queue-recovery.md) — bounded queues, blocked chunks and complete original-manifest replay.
 - [Post-Turn Linter](linter.md) — Lifecycle, pipeline/adapter model, orchestrator state machine, report hygiene, LSP integration, change-entrypoints, invariants, safe-edit guidance.
 - [PR Gate](pr-gate.md) — PASS token flow, gate decision logic, push gate hook, child Pi reviewer dispatch, auto-review trigger, test execution plan, change-entrypoints, invariants, safe-edit guidance.
 - [Agent-Driven Review Workflow](agent-review-workflow.md) — How the agent calls `pr_review`, kickoff states, the end-to-end loop, and the retained safety boundaries (actor separation, fail-closed gate, exact-HEAD PASS, reviewer tool policy).
