@@ -7,6 +7,7 @@ import type {
 import { stopAllLspClients } from "../shared/lsp-service.js";
 import { isWithinDirectory } from "../shared/path-utils.js";
 import { isQualityGatesSubAgentRuntime } from "../shared/runtime-detection.js";
+import { LinterConfigurationError } from "./config-validation.js";
 import {
 	DEFAULT_CONFIG,
 	loadLinterConfig,
@@ -25,6 +26,7 @@ import {
 } from "./report-hygiene.js";
 import type {
 	CombinedValidationOutcome,
+	LinterConfig,
 	LspDiagnosticsConfig,
 	ReportMode,
 } from "./types.js";
@@ -37,6 +39,7 @@ export interface LinterOrchestratorDependencies {
 		cwd: string,
 		lspConfig: LspDiagnosticsConfig,
 		ctx: ExtensionContext,
+		config?: LinterConfig,
 	) => LinterPipeline;
 	setTimeout: (callback: () => void, ms?: number) => unknown;
 	clearTimeout?: (timer: unknown) => void;
@@ -357,8 +360,8 @@ export function createLinterOrchestrator(
 	deps: LinterOrchestratorDependencies = {
 		existsSync,
 		loadLinterConfig,
-		createPipeline: (cwd, lspConfig, ctx) =>
-			createLinterPipeline({ cwd, lspConfig, lspContext: ctx }),
+		createPipeline: (cwd, lspConfig, ctx, config) =>
+			createLinterPipeline({ cwd, config, lspConfig, lspContext: ctx }),
 		setTimeout,
 		statSync,
 		writeLinterReportSidecar,
@@ -400,6 +403,7 @@ export function createLinterOrchestrator(
 			report: string;
 			toolError?: boolean;
 			requiresFileCheck?: boolean;
+			configurationOnly?: true;
 			projects?: Array<{ root: string; key: string }>;
 		}
 	>();
@@ -607,9 +611,19 @@ export function createLinterOrchestrator(
 				},
 			]),
 		);
-		const pipeline = deps.createPipeline(runRoot, state.lspConfig, ctx);
 		let result: CombinedValidationOutcome;
+		let configurationFailed = false;
 		try {
+			const config = await deps.loadLinterConfig(runRoot);
+			if (state.shutDown || generation !== runGeneration) return;
+			state.lspConfig = config.lsp ?? { enabled: false };
+			state.reportMode = config.reportMode ?? "report-only";
+			const pipeline = deps.createPipeline(
+				runRoot,
+				state.lspConfig,
+				ctx,
+				config,
+			);
 			const abort = new AbortController();
 			const settled = pipeline.runChecks(
 				filesToLint.filter((file) => deps.existsSync(file)),
@@ -630,13 +644,19 @@ export function createLinterOrchestrator(
 				if (activeRun === owned) activeRun = null;
 			}
 		} catch (error) {
+			configurationFailed = error instanceof LinterConfigurationError;
+			if (configurationFailed) {
+				state.reportMode = "report-only";
+				state.lspConfig = { enabled: false };
+			}
 			const report = `Linter failed: ${error instanceof Error ? error.message : String(error)}`;
 			result = {
 				kind: "tool-error",
 				report,
 				signature: report,
 				affectedFiles: [],
-				checkedFiles: filesToLint,
+				checkedFiles: configurationFailed ? [] : filesToLint,
+				toolErrorFiles: configurationFailed ? filesToLint : undefined,
 				skippedFiles: [],
 				cleanFiles: [],
 				reportMode: state.reportMode,
@@ -704,6 +724,17 @@ export function createLinterOrchestrator(
 		}
 		for (const [file, prior] of unresolved) {
 			if (
+				!configurationFailed &&
+				prior.configurationOnly &&
+				prior.kind === "tool-error" &&
+				!prior.projects?.length &&
+				!changed.includes(file) &&
+				result.skippedFiles.includes(file)
+			) {
+				unresolved.delete(file);
+				continue;
+			}
+			if (
 				prior.projects?.length &&
 				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
 				prior.projects.every((project) =>
@@ -732,7 +763,10 @@ export function createLinterOrchestrator(
 			];
 			for (const file of failedCoverage.length ? failedCoverage : filesToLint) {
 				if (cleanSet.has(file)) continue;
+				const prior = unresolved.get(file);
+				if (configurationFailed && prior && !prior.configurationOnly) continue;
 				unresolved.set(file, {
+					configurationOnly: configurationFailed ? true : undefined,
 					kind:
 						result.kind === "findings" &&
 						(!result.affectedFiles.length ||
@@ -745,7 +779,9 @@ export function createLinterOrchestrator(
 						? retainFileReport(result.report, file, cwd())
 						: result.report,
 					requiresFileCheck:
-						checked.includes(file) ||
+						(configurationFailed
+							? filesToLint.includes(file)
+							: checked.includes(file)) ||
 						(unresolved.has(file) &&
 							unresolved.get(file)?.requiresFileCheck !== false),
 					projects: combineProjects(
@@ -770,7 +806,10 @@ export function createLinterOrchestrator(
 				.filter(([, value]) => value.kind === "findings")
 				.map(([file]) => file);
 			const report = [
-				...new Set(entries.map(([, value]) => value.report)),
+				...new Set([
+					...(configurationFailed ? [result.report] : []),
+					...entries.map(([, value]) => value.report),
+				]),
 			].join("\n\n");
 			result = {
 				...result,
@@ -778,9 +817,11 @@ export function createLinterOrchestrator(
 				report,
 				affectedFiles,
 				signature: JSON.stringify(entries),
-				hasToolErrors: entries.some(
-					([, value]) => value.toolError || value.kind === "tool-error",
-				),
+				hasToolErrors:
+					configurationFailed ||
+					entries.some(
+						([, value]) => value.toolError || value.kind === "tool-error",
+					),
 				toolErrorFiles: entries
 					.filter(([, value]) => value.toolError || value.kind === "tool-error")
 					.map(([file]) => file),
@@ -817,6 +858,7 @@ export function createLinterOrchestrator(
 						toolError: value.toolError,
 						projects: value.projects,
 						requiresFileCheck: value.requiresFileCheck,
+						configurationOnly: value.configurationOnly,
 					})),
 				},
 			});
@@ -891,7 +933,8 @@ export function createLinterOrchestrator(
 		state.latestReportSidecar = summary.details.sidecar ?? null;
 		state.pendingFixReportId = null;
 		const shouldTriggerTurn =
-			options?.forceTriggerTurn ?? result.reportMode === "auto-follow-up";
+			!configurationFailed &&
+			(options?.forceTriggerTurn ?? result.reportMode === "auto-follow-up");
 
 		pi.sendMessage({
 			customType: "post-turn-linter",
@@ -915,6 +958,7 @@ export function createLinterOrchestrator(
 					toolError: value.toolError,
 					projects: value.projects,
 					requiresFileCheck: value.requiresFileCheck,
+					configurationOnly: value.configurationOnly,
 				})),
 				summary: summary.details,
 			},
@@ -998,7 +1042,21 @@ export function createLinterOrchestrator(
 		activeRoot = intent.root;
 		editVersions.clear();
 		pendingRoots.clear();
-		const config = await deps.loadLinterConfig(cwd());
+		let config: LinterConfig;
+		let configurationError: string | null = null;
+		try {
+			config = await deps.loadLinterConfig(cwd());
+		} catch (error) {
+			configurationError =
+				error instanceof Error
+					? error.message
+					: "Linter configuration unavailable";
+			config = {
+				linters: {},
+				reportMode: "report-only",
+				lsp: { enabled: false },
+			};
+		}
 		if (generation !== initGeneration) return;
 		const persistedLspConfig = reconstructLspConfig(ctx);
 		const persistedLatestReport = reconstructLatestReport(ctx);
@@ -1033,6 +1091,7 @@ export function createLinterOrchestrator(
 							kind: "findings" | "tool-error";
 							toolError?: boolean;
 							requiresFileCheck?: boolean;
+							configurationOnly?: true;
 							projects?: Array<{ root: string; key: string }>;
 						}>;
 				  }
@@ -1050,6 +1109,10 @@ export function createLinterOrchestrator(
 			for (const item of saved)
 				unresolved.set(item.file, {
 					kind: item.kind,
+					configurationOnly:
+						"configurationOnly" in item && item.configurationOnly === true
+							? true
+							: undefined,
 					requiresFileCheck:
 						!("requiresFileCheck" in item) || item.requiresFileCheck !== false,
 					projects:
@@ -1069,15 +1132,38 @@ export function createLinterOrchestrator(
 		}
 		state.reportMode =
 			config.reportMode ?? DEFAULT_CONFIG.reportMode ?? "report-only";
-		state.lspConfig = persistedLspConfig ??
-			config.lsp ??
-			DEFAULT_CONFIG.lsp ?? { enabled: false };
+		state.lspConfig = configurationError
+			? { enabled: false }
+			: (persistedLspConfig ??
+				config.lsp ??
+				DEFAULT_CONFIG.lsp ?? { enabled: false });
 		state.isSubAgentRuntime = deps.isQualityGatesSubAgentRuntime(
 			process.env,
 			config.runtimeMode ?? DEFAULT_CONFIG.runtimeMode ?? "auto",
 		);
 
-		safeSetStatus(ctx, "post-turn-linter: ready");
+		if (configurationError) {
+			safeSetStatus(ctx, "post-turn-linter: configuration error");
+			safeNotify(ctx, configurationError, "error");
+			pi.sendMessage({
+				customType: "post-turn-linter-status",
+				content: "post-turn-linter: configuration error",
+				display: false,
+				details: {
+					status: "tool-error",
+					files: [],
+					configurationError,
+					unresolvedFiles: [...unresolved].map(([file, value]) => ({
+						file,
+						kind: value.kind,
+						toolError: value.toolError,
+						projects: value.projects,
+						requiresFileCheck: value.requiresFileCheck,
+						configurationOnly: value.configurationOnly,
+					})),
+				},
+			});
+		} else safeSetStatus(ctx, "post-turn-linter: ready");
 		if (initializing === intent) {
 			if (intent.held) {
 				for (const [id, files] of intent.carriedPending) {
