@@ -1,18 +1,19 @@
 // Controlled Linux subreaper contract. No model, network, or project command.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 assert.equal(process.platform, "linux");
-const source = fileURLToPath(new URL("../src/linter/", import.meta.url));
+const source = fileURLToPath(new URL("../src/", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "qg-zombie-contract-"));
 try {
 	writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
-	for (const name of ["owned-command", "linux-process-group"]) {
+	for (const name of ["linter/owned-command", "shared/linux-process-group"]) {
+		mkdirSync(join(root, name.split("/")[0]), {recursive:true});
 		const text = readFileSync(join(source, `${name}.ts`), "utf8");
 		writeFileSync(
 			join(root, `${name}.js`),
@@ -29,7 +30,7 @@ try {
 	writeFileSync(
 		join(root, "host.mjs"),
 		`
-import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {runOwnedCommand} from './owned-command.js';
+import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {runOwnedCommand} from './linter/owned-command.js';
 const result=await runOwnedCommand({command:process.execPath,args:['-e',${JSON.stringify(command)}],timeoutMs:2000});
 const ids=JSON.parse(readFileSync(${JSON.stringify(pidFile)},'utf8'));const stat=readFileSync('/proc/'+ids.descendant+'/stat','utf8');const state=stat.slice(stat.lastIndexOf(') ')+2)[0];
 assert.equal(result.exitCode,0);assert.equal(state,'Z');process.kill(-ids.group,0);

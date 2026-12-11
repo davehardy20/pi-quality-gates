@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	observeLinuxProcessGroup,
 	parseLinuxProcessStat,
-} from "../src/linter/linux-process-group.js";
+} from "../src/shared/linux-process-group.js";
 
 const roots: string[] = [];
 afterEach(() => {
