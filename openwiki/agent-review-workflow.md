@@ -223,7 +223,10 @@ assessment-only sidecar (up to 262,144 UTF-8 bytes), with digest metadata.
 It contains no system prompt, extra transport data, stderr, tool output or
 earlier/retry turns. The outcome exposes only a present/digest fact. Cancellation,
 timeout or shutdown discards this retention before releasing review ownership; failed
-cleanup retains the slot. Nothing is reparsed from a sidecar to grant authority.
+cleanup retains the slot. A partial assessment write also retains ownership when
+its cleanup fails: only the writer can issue the cleanup capability, and the
+coordinator awaits it before releasing the slot. An error path alone cannot
+authorize deletion or advertise a complete assessment. Nothing is reparsed from a sidecar to grant authority.
 
 The current orchestrator adapter does not supply a selected terminal-assistant
 fact equivalent to the SDK supervisor. Assessment retention after proof failure

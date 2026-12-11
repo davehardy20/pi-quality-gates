@@ -513,12 +513,8 @@ export function createReviewCoordinator(
 						if (result[PENDING_REVIEW_CLEANUP]) {
 							run.state.tokens.invalidate(run.snapshot.headSha);
 							run.snapshot.phase = "cleanup-pending";
-							run.snapshot.lastActivity =
-								"termination unconfirmed; owned cleanup pending";
-							setStatus(
-								run,
-								"PR review: cleanup pending; termination unconfirmed",
-							);
+							run.snapshot.lastActivity = "owned cleanup pending";
+							setStatus(run, "PR review: owned cleanup pending");
 							await result[PENDING_REVIEW_CLEANUP]?.catch(() => {
 								if (!disposed && active === run) {
 									run.snapshot.lastActivity =

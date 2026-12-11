@@ -7,17 +7,22 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPrGateState } from "../src/pr-gate/index.js";
+import { createReviewCoordinator } from "../src/pr-gate/review-coordinator.js";
 import {
 	captureTerminalAssessment,
 	TERMINAL_ASSESSMENT,
 } from "../src/pr-gate/review-observations.js";
 import { cachedReviewOutcome } from "../src/pr-gate/review-outcome.js";
 import type { ReviewerResult } from "../src/pr-gate/reviewer.js";
-import { writeReviewerAssessment } from "../src/pr-gate/reviewer-failure-output.js";
+import {
+	ReviewerFailureOutputError,
+	writeReviewerAssessment,
+} from "../src/pr-gate/reviewer-failure-output.js";
 import {
 	PENDING_REVIEW_CLEANUP,
 	VALIDATION_EVIDENCE,
@@ -76,6 +81,7 @@ async function run(
 	status: string,
 	validation: "PASS" | "FAIL" | "NOT_RUN",
 	mode = "clean",
+	discardPartialAssessment?: (directory: string) => Promise<void>,
 ) {
 	const cwd = root();
 	const state = createPrGateState();
@@ -92,6 +98,36 @@ async function run(
 	const observed = captureTerminalAssessment(text(status), clean);
 	const writer = vi.fn(
 		async (assessment: Parameters<typeof writeReviewerAssessment>[0]) => {
+			if (mode === "forged-write") {
+				directory = mkdtempSync(join(cwd, "unowned-"));
+				writeFileSync(join(directory, "keep.txt"), "not a cleanup capability");
+				throw new ReviewerFailureOutputError(directory);
+			}
+			if (mode === "ordinary-write") throw new ReviewerFailureOutputError();
+			if (mode === "partial-write") {
+				let writes = 0;
+				let removes = 0;
+				try {
+					return await writeReviewerAssessment(assessment, cwd, {
+						openFile: async (...args) => {
+							if (++writes === 2)
+								throw new Error("fixture metadata write failed");
+							return open(...args);
+						},
+						remove: async (owned) => {
+							if (++removes === 1)
+								throw new Error("fixture initial cleanup failed");
+							if (!discardPartialAssessment)
+								throw new Error("Missing fixture cleanup");
+							await discardPartialAssessment(String(owned));
+						},
+					});
+				} catch (error) {
+					if (error instanceof ReviewerFailureOutputError)
+						directory = error.retainedDirectory;
+					throw error;
+				}
+			}
 			const sidecar = await writeReviewerAssessment(assessment, cwd);
 			directory = sidecar.directory;
 			if (mode === "discard-failure") {
@@ -121,7 +157,10 @@ async function run(
 			if (
 				mode === "clean" ||
 				mode === "discard-failure" ||
-				mode === "expire-retained"
+				mode === "expire-retained" ||
+				mode === "partial-write" ||
+				mode === "forged-write" ||
+				mode === "ordinary-write"
 			)
 				value[TERMINAL_ASSESSMENT] = observed;
 			if (mode === "overflow") {
@@ -197,6 +236,94 @@ describe("proof-blocked terminal assessment retention", () => {
 			validationStatus: "NOT_RUN",
 		});
 	});
+
+	it.each(["ordinary-write", "forged-write"])(
+		"%s cannot invent partial cleanup authority",
+		async (mode) => {
+			const cleanup = vi.fn(async () => {});
+			const value = await run("PASS", "NOT_RUN", mode, cleanup);
+			expect(cleanup).not.toHaveBeenCalled();
+			expect(value.result[PENDING_REVIEW_CLEANUP]).toBeUndefined();
+			expect(value.result.outcome?.assessmentSidecar).toBeUndefined();
+			expect(value.state.tokens.size).toBe(0);
+			if (value.directory)
+				expect(readFileSync(join(value.directory, "keep.txt"), "utf8")).toBe(
+					"not a cleanup capability",
+				);
+		},
+	);
+
+	it.each([false, true])(
+		"partial persistence cleanup retains coordinator ownership (retryFails=%s)",
+		async (retryFails) => {
+			let release = () => {};
+			const barrier = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const cleanup = vi.fn(async (directory: string) => {
+				await barrier;
+				if (retryFails) throw new Error("PRIVATE_PARTIAL_CLEANUP_ERROR");
+				rmSync(directory, { recursive: true, force: true });
+			});
+			const value = await run("PASS", "NOT_RUN", "partial-write", cleanup);
+			const directory = required(value.directory);
+			expect(cleanup).toHaveBeenCalledWith(directory);
+			expect(existsSync(directory)).toBe(true);
+			expect(value.result.outcome?.assessmentSidecar).toBeUndefined();
+			expect(value.result.stamped).toBe(false);
+			const pending = required(value.result[PENDING_REVIEW_CLEANUP]);
+			const sendMessage = vi.fn();
+			const coordinator = createReviewCoordinator({
+				pi: { sendMessage } as never,
+				resolveHeadSha: () => DISPATCH_HEAD_SHA,
+				dispatch: { dispatch: async () => value.result },
+			});
+			const input = {
+				ctx: createDispatchContext(value.cwd),
+				state: value.state,
+				origin: "tool" as const,
+			};
+			expect(coordinator.startReview(input).status).toBe("started");
+			await vi.waitFor(() =>
+				expect(coordinator.getStatus().active?.phase).toBe("cleanup-pending"),
+			);
+			expect(coordinator.getStatus().active?.lastActivity).toBe(
+				"owned cleanup pending",
+			);
+			expect(coordinator.startReview(input).status).toBe("in-progress");
+			coordinator.cancelReview();
+			expect(coordinator.isInProgress()).toBe(true);
+			release();
+			if (retryFails) {
+				await expect(pending).rejects.toMatchObject({
+					retainedDirectory: directory,
+				});
+				await vi.waitFor(() =>
+					expect(coordinator.getStatus().active?.lastActivity).toBe(
+						"cleanup failed; owned resources retained",
+					),
+				);
+				expect(coordinator.startReview(input).status).toBe("in-progress");
+				expect(existsSync(directory)).toBe(true);
+			} else {
+				await pending;
+				await vi.waitFor(() => expect(coordinator.isInProgress()).toBe(false));
+				expect(existsSync(directory)).toBe(false);
+			}
+			expect(value.state.tokens.size).toBe(0);
+			expect(
+				JSON.stringify({
+					status: coordinator.getStatus(),
+					messages: sendMessage.mock.calls,
+					result: value.result,
+				}),
+			).not.toContain(directory);
+			expect(JSON.stringify(sendMessage.mock.calls)).not.toContain(
+				"PRIVATE_PARTIAL_CLEANUP_ERROR",
+			);
+			coordinator.dispose();
+		},
+	);
 
 	it("late deadline cleanup never promises a discarded assessment or digest", async () => {
 		const value = await run("PASS", "NOT_RUN", "expire-retained");

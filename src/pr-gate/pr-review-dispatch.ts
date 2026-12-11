@@ -55,6 +55,7 @@ import {
 } from "./reviewer.js";
 import {
 	type AssessmentSidecar,
+	getPartialAssessmentCleanup,
 	writeReviewerAssessment,
 } from "./reviewer-failure-output.js";
 import {
@@ -255,6 +256,7 @@ export interface PrReviewDispatchDeps {
 interface DispatchOutcomeFacts extends OutcomeFacts {
 	deadline?: ReviewDeadline;
 	assessmentSidecar?: AssessmentSidecar;
+	assessmentCleanup?: Promise<void>;
 }
 
 export interface PrReviewDispatchInput {
@@ -851,8 +853,18 @@ export function createPrReviewDispatch(
 				)(observed);
 				result.sidecarPath = facts.assessmentSidecar.directory;
 				facts.sidecarDigest = observed.sha256;
-			} catch {
-				/* Persistence failure never promotes or erases the supervised assessment. */
+			} catch (error) {
+				const cleanup = getPartialAssessmentCleanup(error);
+				if (cleanup) {
+					facts.assessmentCleanup = Promise.resolve()
+						.then(() => cleanup.discard())
+						.catch(() => {
+							// Preserve the producer's private owned-resource error internally.
+							throw error;
+						});
+					void facts.assessmentCleanup.catch(() => {});
+				}
+				/* Ordinary persistence refusal never promotes or erases assessment. */
 			}
 		}
 		return {
@@ -932,6 +944,17 @@ export function createPrReviewDispatch(
 				};
 			}
 			facts.sidecarDigest = undefined;
+		}
+		if (facts.assessmentCleanup) {
+			result = {
+				...result,
+				report: null,
+				stamped: false,
+				blocked: true,
+				message:
+					"Assessment persistence cleanup pending; owned resources and review slot retained. No PASS.",
+				[PENDING_REVIEW_CLEANUP]: facts.assessmentCleanup,
+			};
 		}
 		facts.publishEligible = result.stamped && !result.blocked;
 		const outcome = buildReviewOutcome(facts);
