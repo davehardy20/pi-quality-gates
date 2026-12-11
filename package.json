@@ -39,7 +39,8 @@
 		"test:evaluation-compat": "npm run build && node --test scripts/reviewer-evaluation-compat-check.mjs",
 		"typecheck": "tsc --noEmit",
 		"mutation": "stryker run",
-		"audit": "npm audit --audit-level=high"
+		"audit": "npm audit --audit-level=high",
+		"test:evaluation-fixtures": "npm run build && node scripts/reviewer-evaluation-run.mjs --validate"
 	},
 	"dependencies": {
 		"ignore": "^6.0.0",
