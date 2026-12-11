@@ -49,8 +49,9 @@ hallucinated `bash` call. It then returns a fixed report through the real SDK's
 stream/event lifecycle and checks successful worker completion and the exact
 reported SDK version. A poison project extension and discarded safe-tools
 lifecycle hook detect ambient loading. No real safe command, provider request or
-PASS-token stamping occurs. The worker contract also feeds real SDK events through the production parent
-supervisor and checks selected-terminal provenance plus separate assessment and
+PASS-token stamping occurs. The worker contract passes real SDK events through
+the production parent supervisor, checks selected-terminal provenance, private
+assessment round-trips for failed/missing proof, and separate assessment and
 PASS/FAIL/NOT_RUN native status. Live provider/installed-extension smoke tests remain
 separate; the held startup harness remains unchanged.
 
@@ -293,3 +294,17 @@ assessment. `review-coordinator-retention.test.ts` exercises cancellation betwee
 dispatch and delivery, shutdown disposal and failed-cleanup slot ownership.
 SDK launcher/worker tests cover wrong identity, earlier/final messages and byte
 bounds; actual installed-SDK contracts remain separate from fabricated fixtures.
+
+### Closed terminal supervision
+
+The SDK supervisor accepts one successful selected terminal assistant answer,
+with confirmed close, identity and lifecycle. It caps terminal text at 262,144
+UTF-8 bytes before and after redaction, parses those same bytes once, and rejects
+multiple terminal answers or byte overflow. Private assessment facts are bound
+to their exact immutable producer object; structural copies cannot establish
+redaction provenance at the assessment writer. These facts grant no token.
+
+Production dispatch projects these private facts into non-authorizing outcomes;
+see [the outcome workflow](agent-review-workflow.md#read-the-separate-parent-outcome).
+The host path retains proof-blocked supervised assessments privately; unsupported
+orchestrator terminal provenance remains unavailable in v1.

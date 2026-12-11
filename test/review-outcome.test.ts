@@ -24,7 +24,7 @@ function present<T>(value: T | null | undefined): T {
 	return value;
 }
 
-// Explicit data-only fixture; integrated dispatch tests cover production state wiring.
+// Explicit data-only fixture; no production gate state is constructed here.
 function fixtureState() {
 	return {
 		tokens: createPassTokenStore(),
