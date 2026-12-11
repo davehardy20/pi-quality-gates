@@ -138,6 +138,7 @@ let turn=0;globalThis.fetch=async function(input,init){
 					: {}),
 				sdk: { resolveSdkRoot: () => sdkRoot },
 				spawnProcess: (command, args, options) => {
+					assert.deepEqual(options.stdio, ["ignore", "pipe", "pipe", "ipc"]);
 					assert.ok(
 						options.env.PI_SAFE_TOOLS_OUTPUT_SIDECAR_DIR.endsWith(
 							"/workspace/safe-output",
@@ -157,6 +158,7 @@ let turn=0;globalThis.fetch=async function(input,init){
 				},
 			});
 			const result = await run(context, controller.signal);
+			assert.equal(validEvaluationOwnerFrame(result), true);
 			assert.equal(result.ownershipHeld, false);
 			assert.equal(result.stopped, mode === "cancel-after-dispatch");
 			assert.equal(
