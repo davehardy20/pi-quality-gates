@@ -1045,6 +1045,7 @@ export function createLinterOrchestrator(
 			}
 			if (
 				prior.projects?.length &&
+				!lateFiles.includes(file) &&
 				(prior.requiresFileCheck === false || verifiedClean.includes(file)) &&
 				prior.projects.every((project) =>
 					result.projectValidations?.some(
@@ -1164,9 +1165,37 @@ export function createLinterOrchestrator(
 			return;
 		}
 
+		function publishFindingsStatus(
+			summary?: ReturnType<typeof buildSummaryFirstLintMessage>["details"],
+		): void {
+			pi.sendMessage({
+				customType: "post-turn-linter-status",
+				content: `post-turn-linter: findings (${result.affectedFiles.length} file(s) affected; ${coverageSummary})`,
+				display: false,
+				details: {
+					status: "findings",
+					root: runRoot,
+					overflowHead,
+					files: checkedFiles,
+					skippedFiles,
+					affectedFiles: result.affectedFiles,
+					unresolvedFiles: [...unresolved].map(([file, value]) => ({
+						file,
+						kind: value.kind,
+						toolError: value.toolError,
+						projects: value.projects,
+						requiresFileCheck: value.requiresFileCheck,
+						configurationOnly: value.configurationOnly,
+					})),
+					summary,
+				},
+			});
+		}
+
 		const report = result.report;
 		const signature = buildReportSignature(filesToLint, result.signature);
 		if (!options?.skipDedup && signature === state.lastReportedSignature) {
+			publishFindingsStatus();
 			safeNotify(
 				ctx,
 				"post-turn-linter: same findings already reported",
@@ -1222,28 +1251,7 @@ export function createLinterOrchestrator(
 			details: { lspConfig: state.lspConfig, summary: summary.details },
 		});
 
-		pi.sendMessage({
-			customType: "post-turn-linter-status",
-			content: `post-turn-linter: findings (${result.affectedFiles.length} file(s) affected; ${coverageSummary})`,
-			display: false,
-			details: {
-				status: "findings",
-				root: runRoot,
-				overflowHead,
-				files: checkedFiles,
-				skippedFiles,
-				affectedFiles: result.affectedFiles,
-				unresolvedFiles: [...unresolved].map(([file, value]) => ({
-					file,
-					kind: value.kind,
-					toolError: value.toolError,
-					projects: value.projects,
-					requiresFileCheck: value.requiresFileCheck,
-					configurationOnly: value.configurationOnly,
-				})),
-				summary: summary.details,
-			},
-		});
+		publishFindingsStatus(summary.details);
 
 		if (shouldTriggerTurn) {
 			const queued = requestFixTurn(ctx, state.latestReportId);

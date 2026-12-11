@@ -1248,6 +1248,114 @@ describe("post-turn linter state transitions", () => {
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
+	it("retains project-associated file failure after a late stat-only edit", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let hold = false;
+		let seed = true;
+		let entered!: () => void;
+		let release!: () => void;
+		let mtimeMs = 1;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			complete: async (...args) => {
+				const next = await store.complete(...args);
+				if (hold) {
+					entered();
+					await gate;
+				}
+				return next;
+			},
+		};
+		const f = await fixture(
+			async (paths) => ({
+				...(seed ? findings(paths) : clean(paths)),
+				projectValidations: [{ root: "/repo", key: "project", clean: !seed }],
+			}),
+			0,
+			{
+				cwd: "/repo",
+				overflowLedger: ledger,
+				stat: () => ({ mtimeMs, size: 1 }),
+			},
+		);
+		await f.turn([a]);
+		seed = false;
+		await f.queue([
+			...Array.from({ length: 1000 }, (_, i) => `/repo/a-${i}.ts`),
+			a,
+		]);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		hold = true;
+		const finishing = f.orchestrator.onTurnEnd(f.ctx as never);
+		await entering;
+		mtimeMs++;
+		release();
+		await finishing;
+		hold = false;
+		expect(f.messages.at(-1)?.details).toMatchObject({
+			unresolvedFiles: expect.arrayContaining([
+				expect.objectContaining({
+					file: a,
+					requiresFileCheck: true,
+					projects: [{ root: "/repo", key: "project" }],
+				}),
+			]),
+		});
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it("restores the current overflow head after identical findings are deduplicated", async () => {
+		vi.useFakeTimers();
+		let failing = true;
+		const files = Array.from(
+			{ length: 1001 },
+			(_, i) => `/repo/dedup-${String(i).padStart(4, "0")}.ts`,
+		);
+		const f = await fixture(
+			async (paths) =>
+				failing
+					? {
+							...findings(paths),
+							report: "stable finding",
+							signature: "stable finding",
+							affectedFiles: paths,
+						}
+					: clean(paths),
+			0,
+			{ cwd: "/repo", overflowLedger: queueLedger() },
+		);
+		await f.queue(files);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		const visible = f.messages.filter(
+			(message) => message.customType === "post-turn-linter",
+		).length;
+		await f.queue([files[1000]]);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(
+			f.messages.filter((message) => message.customType === "post-turn-linter"),
+		).toHaveLength(visible);
+		await f.orchestrator.initialize(f.ctx as never);
+		expect(f.orchestrator.getStateSnapshot().overflow?.error).toBeUndefined();
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1002);
+		failing = false;
+		for (let attempt = 0; attempt < 3; attempt++)
+			await f.manual("--retry-overflow --no-fix");
+		expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("settles queued persistence before installing a replacement context root", async () => {
 		vi.useFakeTimers();
 		const store = queueLedger();
