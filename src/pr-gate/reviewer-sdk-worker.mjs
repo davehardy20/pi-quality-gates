@@ -11,7 +11,7 @@ import {
 	sep,
 } from "node:path";
 import { performance } from "node:perf_hooks";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { types } from "node:util";
 import {
 	createValidationCollector,
@@ -371,15 +371,41 @@ async function run(request) {
 	process.env.TMPDIR = agentDir;
 	let promptActive = false;
 	let toolExecutionObserved = false;
-	const providerHttp = observeProviderHttpFailures(
-		baseUrl,
-		() =>
-			promptActive &&
-			!toolExecutionObserved &&
-			!stopped &&
-			performance.now() < expires,
-	);
+	let evaluationModule, evaluation, evaluationDigest;
+	if (request.evaluation !== undefined) {
+		if (startupOnly || !record(request.evaluation)) fail();
+		const evaluationPath = join(
+			dirname(fileURLToPath(import.meta.url)),
+			"reviewer-evaluation.ts",
+		);
+		if (digest(evaluationPath) !== request.evaluation.preloadSha256) fail();
+		evaluationModule = await import(pathToFileURL(evaluationPath).href);
+		const configuration = evaluationModule.validateEvaluationConfiguration(
+			request.evaluation,
+			request.model,
+			digest(evaluationPath),
+			request.correlationId,
+		);
+		if (
+			request.model.maxTokens >
+			evaluationModule.EVALUATION_LIMITS.completionTokens
+		)
+			fail();
+		evaluationDigest =
+			evaluationModule.evaluationConfigurationDigest(configuration);
+		evaluation = evaluationModule.installEvaluationBudget(configuration);
+	}
+	let providerHttp, providerDescriptor;
 	try {
+		providerHttp = observeProviderHttpFailures(
+			baseUrl,
+			() =>
+				promptActive &&
+				!toolExecutionObserved &&
+				!stopped &&
+				performance.now() < expires,
+		);
+		providerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
 		const modules = {};
 		for (const [name, file] of Object.entries(paths)) {
 			stage = `import-sdk:${name}`;
@@ -535,6 +561,7 @@ async function run(request) {
 			toolSha256: request.toolSha256,
 			guardSha256: request.guardSha256,
 			resourcePolicy: "closed-sdk-v1",
+			...(evaluationDigest ? { evaluationDigest } : {}),
 			tools,
 		});
 		if (startupOnly) {
@@ -589,6 +616,7 @@ async function run(request) {
 		try {
 			providerHttp.reset();
 			promptActive = true;
+			evaluation?.setPromptActive(true);
 			await reviewer.prompt(request.task);
 			guard();
 			providerFailure =
@@ -598,6 +626,7 @@ async function run(request) {
 					: undefined);
 		} finally {
 			promptActive = false;
+			evaluation?.setPromptActive(false);
 			providerHttp.reset();
 			const previousStage = stage;
 			stage = "dispose";
@@ -644,7 +673,27 @@ async function run(request) {
 		secrets = [];
 	} finally {
 		promptActive = false;
-		providerHttp.dispose();
+		evaluation?.setPromptActive(false);
+		if (
+			evaluation &&
+			providerHttp &&
+			!evaluationModule.sameFetchDescriptor(
+				Object.getOwnPropertyDescriptor(globalThis, "fetch"),
+				providerDescriptor,
+			)
+		) {
+			evaluation.markOwnershipChanged(); // Never clobber a later descriptor owner.
+		} else providerHttp?.dispose();
+		if (evaluation) {
+			evaluation.dispose();
+			const observation = evaluation.observation();
+			emit({
+				type: "reviewer_evaluation_observation",
+				correlationId: request.correlationId,
+				observation,
+			});
+			if (!evaluationModule.evaluationObservationValid(observation)) fail();
+		}
 	}
 }
 

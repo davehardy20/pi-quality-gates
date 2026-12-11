@@ -1,16 +1,19 @@
-import { fork, spawn } from "node:child_process";
+import { type ChildProcess, fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,8 +29,15 @@ import {
 	createReviewerExecution,
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
-import { createSdkReviewerLauncher } from "../src/pr-gate/reviewer-sdk-spawn.js";
-import { VALIDATION_EVIDENCE } from "../src/pr-gate/validation-runtime.js";
+import { EVALUATION_CLEANUP } from "../src/pr-gate/reviewer-evaluation.js";
+import {
+	createSdkReviewerLauncher,
+	type SdkReviewerLauncherDependencies,
+} from "../src/pr-gate/reviewer-sdk-spawn.js";
+import {
+	PENDING_REVIEW_CLEANUP,
+	VALIDATION_EVIDENCE,
+} from "../src/pr-gate/validation-runtime.js";
 import { selectIndependentReviewerModels } from "../src/shared/reviewer-model-policy.js";
 
 // Fabricated SDK/credentials only. These tests never import the installed SDK,
@@ -525,8 +535,17 @@ async function launch(request: FixtureWorkerRequest) {
 function supervisedFixture(
 	customProvider = false,
 	options: Parameters<typeof fixture>[0] = {},
+	launcherDeps: Pick<
+		SdkReviewerLauncherDependencies,
+		"evaluation" | "removeEvaluationRoot"
+	> = {},
 ) {
 	const f = fixture(options);
+	if (launcherDeps.evaluation)
+		Object.assign(f.request.model, {
+			api: "openai-completions",
+			maxTokens: 8192,
+		});
 	const resolveAuth = vi.fn(async () => ({ ok: true, ...f.request.auth }));
 	const ctx = {
 		cwd: f.request.cwd,
@@ -560,6 +579,7 @@ function supervisedFixture(
 		{
 			resolveSdkRoot: () => f.request.sdkRoot,
 			spawnProcess: spawnProcess as unknown as typeof spawn,
+			...launcherDeps,
 		},
 	);
 	const run = (signal?: AbortSignal) =>
@@ -583,6 +603,97 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("private evaluator cleans its exact root when child creation never starts", async () => {
+		const f = supervisedFixture(false, {}, { evaluation: "bounded-v1" });
+		let owned = "";
+		f.spawnProcess.mockImplementation((_command, args) => {
+			owned = dirname(dirname(args?.at(-1) ?? ""));
+			roots.push(owned);
+			expect(existsSync(owned)).toBe(true);
+			expect(
+				readdirSync(owned).some((name) => name.startsWith("pi-reviewer-")),
+			).toBe(true);
+			throw new Error("fixture spawn refused before child creation");
+		});
+		const result = await f.run();
+		const capability = result[EVALUATION_CLEANUP];
+		expect(capability).toBeDefined();
+		const pending = capability?.discard();
+		expect(capability?.discard()).toBe(pending);
+		await pending;
+		expect(existsSync(owned)).toBe(false);
+		expect(result.report).toBeNull();
+		expect(result[PENDING_REVIEW_CLEANUP]).toBeUndefined();
+		expect(result.sidecarPath).toBeUndefined();
+	});
+	it.each([false, true])(
+		"private evaluator holds exact roots until actual close (cleanupFails=%s)",
+		async (cleanupFails) => {
+			vi.useFakeTimers();
+			try {
+				const remove = vi.fn(async (...args: Parameters<typeof rm>) => {
+					if (cleanupFails) throw new Error("PRIVATE_REMOVE_FAILURE");
+					await rm(...args);
+				});
+				const f = supervisedFixture(
+					false,
+					{},
+					{ evaluation: "bounded-v1", removeEvaluationRoot: remove },
+				);
+				const child = Object.assign(new EventEmitter(), {
+					stdout: new EventEmitter(),
+					stderr: new EventEmitter(),
+					pid: 12345,
+					kill: vi.fn(() => false),
+					send: vi.fn(),
+				});
+				let entered = () => {};
+				const spawned = new Promise<void>((resolve) => {
+					entered = resolve;
+				});
+				let owned = "";
+				f.spawnProcess.mockImplementation((_command, args) => {
+					owned = dirname(dirname(args?.at(-1) ?? ""));
+					roots.push(owned);
+					entered();
+					return child as unknown as ChildProcess;
+				});
+				const controller = new AbortController();
+				const running = f.run(controller.signal);
+				await spawned;
+				controller.abort();
+				await vi.advanceTimersByTimeAsync(10000);
+				const result = await running;
+				const capability = result[EVALUATION_CLEANUP];
+				expect(capability).toBeDefined();
+				const cleanup = capability?.discard();
+				expect(result[PENDING_REVIEW_CLEANUP]).toBe(cleanup);
+				expect(remove).not.toHaveBeenCalled();
+				expect(
+					readdirSync(owned).some((name) => name.startsWith("pi-reviewer-")),
+				).toBe(true);
+				expect(existsSync(owned)).toBe(true);
+				expect(result.report).toBeNull();
+				expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
+				expect(JSON.stringify(result)).not.toContain(owned);
+				child.emit("close", 0, null);
+				if (cleanupFails) {
+					await expect(cleanup).rejects.toThrow(
+						"Evaluation owned cleanup failed",
+					);
+					expect(existsSync(owned)).toBe(true);
+				} else {
+					await cleanup;
+					expect(existsSync(owned)).toBe(false);
+				}
+				expect(remove).toHaveBeenCalledOnce();
+				expect(capability?.discard()).toBe(cleanup);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
 	it("prepares future required-proof fixture metadata without starting an SDK", () => {
 		const f = fixture({ requiredProof: true, selectedConfig: "pass" });
 		expect(f.request.requiredValidation?.calls[0].request).toEqual({

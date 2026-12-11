@@ -308,3 +308,37 @@ Production dispatch projects these private facts into non-authorizing outcomes;
 see [the outcome workflow](agent-review-workflow.md#read-the-separate-parent-outcome).
 The host path retains proof-blocked supervised assessments privately; unsupported
 orchestrator terminal provenance remains unavailable in v1.
+
+### Optional evaluator transport contract
+
+`npm run test:evaluation-compat` builds and exercises the owner-only bounded
+SDK evaluation launcher. Select a trusted admitted SDK with
+`PI_REVIEWER_SDK_ROOT=/absolute/path/to/pi-coding-agent`. This isolated optional
+contract uses fabricated keys, inert tool sources, simulated HTTP and denied
+real sockets; it never calls a provider or runs the live quality corpus.
+
+Positive cases verify the actual SDK request ceiling (8192 becomes 4096; 1024
+stays 1024), copying model metadata after authentication, the twelve closed
+tools, root restrictions, response/error identity and fetch restoration.
+Negative probes are fixed code in one existing inert contract tool during a
+real SDK tool turn. They deliberately issue over-budget or unsupported requests;
+they do not claim that the SDK normally generates those malformed requests.
+Unknown body/ceiling/path shapes and redirects refuse before further transport.
+Foreign fetch traffic delegates unchanged and makes the observation invalid.
+The wrapper retains counters and fixed enums, never request/response text,
+headers, URLs or credentials, and never consumes a response body.
+
+The evaluator mode is an owner-only factory option, absent from public tools,
+repository settings and the default reviewer path. It uses one lifetime budget:
+20 selected requests, 128 KiB of serialized JSON per request, and a requested
+completion ceiling of 4096. These limits do not measure aggregate billed cost.
+Every observation states `networkContained: false` and
+`GLOBAL_FETCH_ONLY_UNINSTRUMENTED_TRANSPORT_COMPLETENESS_UNKNOWN`.
+
+An exact launcher-owned capability waits for actual/eventual worker close and
+removes its private bootstrap and nested prompt subtree. Failure keeps pending
+ownership with no report or terminal assessment. Normal-mode cleanup is unchanged.
+An eventual evaluator owner must additionally await immutable capture cleanup,
+assessment discard and its own temporary failure-directory removal before saving
+sanitized results or starting a successor. Temporary diagnostic writes are possible;
+there is no no-disk-writes claim. Live evaluation remains a separate opt-in step.
