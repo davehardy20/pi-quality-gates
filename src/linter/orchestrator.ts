@@ -954,11 +954,12 @@ export function createLinterOrchestrator(
 					overflowHead ||
 					state.modifiedFiles.size + lateFiles.length > MAX_MODIFIED_FILES
 				) {
+					const prior = overflowHead ? [] : [...state.modifiedFiles];
 					overflowHead = await overflowLedger.ingest(
 						overflowHead,
 						runRoot,
 						runGeneration,
-						lateFiles,
+						new Set([...prior, ...lateFiles]),
 					);
 				} else for (const file of lateFiles) state.modifiedFiles.add(file);
 			});
@@ -1260,6 +1261,11 @@ export function createLinterOrchestrator(
 		ctx: ExtensionContext,
 		intent: InitializationIntent,
 	): Promise<void> {
+		// Tool results have already handed these paths to the serialized writer.
+		// Let it persist and publish their old-root head before changing the
+		// generation or reading restoration status. New callbacks await intent.
+		await overflowTail.catch(() => undefined);
+		if (initializing !== intent) return;
 		const initGeneration = ++generation;
 		intent.generation = initGeneration;
 		state.shutDown = true;

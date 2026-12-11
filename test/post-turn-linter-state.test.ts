@@ -702,6 +702,100 @@ describe("post-turn linter state transitions", () => {
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
+	it("carries every ready file into the first late-edit overflow epoch", async () => {
+		vi.useFakeTimers();
+		const waiting = Array.from(
+			{ length: 1000 },
+			(_, i) => `/repo/waiting-${i}.ts`,
+		);
+		let mtimeMs = 1;
+		let seed = true;
+		const f = await fixture(
+			async (paths) => {
+				if (seed) {
+					seed = false;
+					await f.queue(waiting);
+					mtimeMs++;
+				}
+				return clean(paths);
+			},
+			0,
+			{
+				cwd: "/repo",
+				overflowLedger: queueLedger(),
+				stat: () => ({ mtimeMs, size: 1 }),
+			},
+		);
+		await f.turn([a]);
+		expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1001);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBeLessThanOrEqual(
+			1000,
+		);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		const checked = new Set(
+			f.runChecks.mock.calls.slice(1).flatMap(([paths]) => paths),
+		);
+		expect(checked).toEqual(new Set([a, ...waiting]));
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it.each(["queued", "writing", "other-root"])(
+		"settles a handed-off overflow ingest before reinitialization (%s)",
+		async (phase) => {
+			vi.useFakeTimers();
+			const store = queueLedger();
+			let entered!: () => void;
+			let release!: () => void;
+			const entering = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const ledger: OverflowLedger = {
+				...store,
+				ingest: async (...args) => {
+					entered();
+					if (phase !== "queued") await gate;
+					return store.ingest(...args);
+				},
+			};
+			const f = await fixture(async (paths) => clean(paths), 0, {
+				cwd: "/repo",
+				overflowLedger: ledger,
+			});
+			const files = Array.from(
+				{ length: 1001 },
+				(_, i) => `/repo/handed-${i}.ts`,
+			);
+			const ingesting = f.queue(files);
+			if (phase !== "queued") await entering;
+			if (phase === "other-root") f.ctx.cwd = "/other";
+			const resetting = f.orchestrator.initialize(f.ctx as never);
+			release();
+			await Promise.all([ingesting, resetting]);
+			if (phase === "other-root") {
+				expect(f.orchestrator.getStateSnapshot().overflow).toBeNull();
+				f.ctx.cwd = "/repo";
+				await f.orchestrator.initialize(f.ctx as never);
+			}
+			expect(f.orchestrator.getStateSnapshot().overflow?.remaining).toBe(1001);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+			await f.orchestrator.onTurnEnd(f.ctx as never);
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			expect(
+				new Set(f.runChecks.mock.calls.flatMap(([paths]) => paths)),
+			).toEqual(new Set(files));
+			await f.orchestrator.shutdown(f.ctx as never);
+		},
+	);
+
 	it("settles queued persistence before installing a replacement context root", async () => {
 		vi.useFakeTimers();
 		const store = queueLedger();
