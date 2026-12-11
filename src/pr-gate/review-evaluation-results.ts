@@ -88,6 +88,9 @@ function safeText(text: string): boolean {
 		redactSecrets(text) === text
 	);
 }
+
+export { safeText as isEvaluationTextSafe };
+
 function bounded(value: unknown, max: number): value is string {
 	return typeof value === "string" && Buffer.byteLength(value) <= max;
 }

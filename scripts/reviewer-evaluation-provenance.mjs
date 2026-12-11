@@ -7,10 +7,10 @@ import {
 	fstatSync,
 	lstatSync,
 	openSync,
-	readdirSync,
 	readSync,
+	realpathSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 
 function git(root, args) {
 	return execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
@@ -26,6 +26,7 @@ function git(root, args) {
 	}).trim();
 }
 function fileDigest(file, limit) {
+	if (realpathSync(file) !== file) throw Error("Provenance links refused.");
 	const fd = openSync(
 		file,
 		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -63,29 +64,19 @@ function fileDigest(file, limit) {
 		closeSync(fd);
 	}
 }
-function treeDigest(root, tree) {
-	let files = 0,
-		entries = 0,
-		bytes = 0;
+function treeDigest(root, files) {
+	if (files.length > 10000) throw Error("Provenance scope refused.");
+	let bytes = 0;
 	const content = createHash("sha256");
-	const walk = (file, depth = 0) => {
-		if (depth > 32 || ++entries > 10000)
-			throw Error("Provenance scope refused.");
-		const stat = lstatSync(file);
-		if (stat.isDirectory())
-			for (const name of readdirSync(file).sort())
-				walk(join(file, name), depth + 1);
-		else {
-			if (!stat.isFile() || stat.size > 2097152 || bytes + stat.size > 67108864)
-				throw Error("Provenance scope refused.");
-			const value = fileDigest(file, Math.min(2097152, 67108864 - bytes));
-			files++;
-			bytes += value.bytes;
-			content.update(JSON.stringify([relative(root, file), value.sha256]));
-		}
-	};
-	walk(join(root, tree));
-	return { sha256: content.digest("hex"), files, bytes };
+	for (const file of [...files].sort()) {
+		const value = fileDigest(
+			join(root, file),
+			Math.min(2097152, 67108864 - bytes),
+		);
+		bytes += value.bytes;
+		content.update(JSON.stringify([file, value.sha256]));
+	}
+	return { sha256: content.digest("hex"), files: files.length, bytes };
 }
 export function captureEvaluationProvenance(qualityRoot, safeRoot) {
 	const capture = (root) => {
@@ -97,11 +88,29 @@ export function captureEvaluationProvenance(qualityRoot, safeRoot) {
 			git(root, ["status", "--porcelain"])
 		)
 			throw Error("Provenance requires clean source.");
+		const source = git(root, ["ls-files", "-z", "--", "src"])
+			.split("\0")
+			.filter(Boolean);
+		if (
+			!source.length ||
+			source.some(
+				(file) =>
+					!/^src\/[A-Za-z0-9_./@-]+$/.test(file) ||
+					file.split("/").includes(".."),
+			)
+		)
+			throw Error("Provenance source inventory refused.");
+		const compiled = source
+			.filter((file) => file.endsWith(".ts") && !file.endsWith(".d.ts"))
+			.flatMap((file) => {
+				const base = file.slice(4, -3);
+				return [`dist/${base}.js`, `dist/${base}.d.ts`];
+			});
 		return {
 			head,
 			tree,
-			source: treeDigest(root, "src"),
-			compiled: treeDigest(root, "dist"),
+			source: treeDigest(root, source),
+			compiled: treeDigest(root, compiled),
 		};
 	};
 	const scripts = Object.fromEntries(
@@ -124,6 +133,7 @@ export function captureEvaluationProvenance(qualityRoot, safeRoot) {
 			"review-evaluation-results",
 			"review-evaluation-runner",
 			"review-evaluation-owner",
+			"review-evaluation-wire",
 			"reviewer-evaluation",
 			"reviewer-sdk-spawn",
 			"immutable-review-checkout",

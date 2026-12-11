@@ -21,6 +21,7 @@ import {
 	runPrivateEvaluation,
 	validEvaluationOwnerFrame,
 } from "./reviewer-evaluation-live.mjs";
+import { captureEvaluationProvenance } from "./reviewer-evaluation-provenance.mjs";
 
 const qualityRoot = realpathSync(fileURLToPath(new URL("..", import.meta.url)));
 const safeRoot = realpathSync(
@@ -365,3 +366,19 @@ for (const mode of ["normal", "malformed", "held"])
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+test("provenance excludes ignored non-code files from its source/build inventory", () => {
+	const before = captureEvaluationProvenance(qualityRoot, safeRoot);
+	const owned = realpathSync(
+		mkdtempSync(join(qualityRoot, "dist/provenance-ignored-")),
+	);
+	try {
+		writeFileSync(join(owned, "not-source.fixture"), "x".repeat(2097153));
+		assert.deepEqual(
+			captureEvaluationProvenance(qualityRoot, safeRoot),
+			before,
+		);
+	} finally {
+		rmSync(owned, { recursive: true, force: true });
+	}
+});

@@ -334,6 +334,7 @@ export async function copyEvaluationToolchain(
 						.map((leaf) => `${name}/${leaf}`)
 				: [name];
 		if (
+			(name === "@biomejs" && !packages.includes("@biomejs/biome")) ||
 			packages.length > 16 ||
 			packages.some(
 				(pkg) => pkg.length > 128 || !/^[A-Za-z0-9_@/.-]+$/.test(pkg),

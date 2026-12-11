@@ -97,8 +97,8 @@ cleanup all pass. Publishing eligibility is a separate observation.
 
 The owner waits for process exit before emitting CLI output and checks public
 source/compiled digests before and after execution. Output carries commit/tree,
-aggregate source/compiled and fixed module/script hashes; these are observations,
-not loaded-image attestation. Fixed phase/refusal enums replace raw exceptions.
+aggregate tracked-source/expected-build and fixed module/script hashes; these are observations,
+not loaded-image attestation. Ignored files are excluded from the inventory. Fixed phase/refusal enums replace raw exceptions. A closed RPC schema checks every required field, value type, enum, digest, byte bound and count relationship before CLI export.
 Finding, case-envelope and whole-batch overflow refuse the whole affected record;
 no partial finding text is exported. All free-text redaction remains a bounded
 heuristic over synthetic fixture findings, with independent adjudication required.
@@ -133,6 +133,6 @@ review-start, token or publication authority.
 
 Source: `src/pr-gate/review-evaluation-corpus.ts`,
 `review-evaluation-fixture.ts`, `review-evaluation-results.ts`,
-`review-evaluation-runner.ts`, `review-evaluation-owner.ts`;
+`review-evaluation-runner.ts`, `review-evaluation-owner.ts`, `review-evaluation-wire.ts`;
 `scripts/reviewer-evaluation-{run,live,provenance,backend-check}.mjs`;
 `test/review-evaluation-{corpus,results,runner,capture-cleanup}.test.ts`.

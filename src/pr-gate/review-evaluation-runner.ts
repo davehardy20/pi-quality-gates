@@ -37,6 +37,7 @@ import {
 	populateEvaluationFixture,
 } from "./review-evaluation-fixture.js";
 import { projectEvaluationRecord } from "./review-evaluation-results.js";
+import { isEvaluationModelIdentifier as modelId } from "./review-evaluation-wire.js";
 import {
 	checkReviewerPromptBudget,
 	createReviewerExecution,
@@ -123,14 +124,6 @@ export function evaluationPromptMetrics(
 		taskSha256: digest(task),
 		systemSha256: digest(system),
 	});
-}
-function modelId(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		Buffer.byteLength(value) <= 128 &&
-		/^[\w.-][\w./:+@-]*$/.test(value) &&
-		!value.includes("://")
-	);
 }
 function safeSdk(result: ReviewerResult | undefined) {
 	const identity = result?.startupIdentity;

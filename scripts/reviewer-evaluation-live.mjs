@@ -1,194 +1,10 @@
 // No parent LLM turn: only the explicitly loaded private owner command.
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { parseEvaluationRecord } from "../dist/pr-gate/review-evaluation-results.js";
+import { StringDecoder } from "node:string_decoder";
+import { validEvaluationOwnerFrame } from "../dist/pr-gate/review-evaluation-wire.js";
 
-const objectKeys = (value, allowed) =>
-	value &&
-	typeof value === "object" &&
-	!Array.isArray(value) &&
-	Object.keys(value).every((key) => allowed.includes(key));
-const sha = (value) =>
-	typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-export function validEvaluationOwnerFrame(value) {
-	if (value?.version !== 1 || typeof value.ownershipHeld !== "boolean")
-		return false;
-	if (value.status === "REFUSED")
-		return (
-			objectKeys(value, ["version", "status", "reason", "ownershipHeld"]) &&
-			["OWNER_COMMAND_REFUSED", "OWNER_RUN_REFUSED"].includes(value.reason)
-		);
-	if (
-		value.kind !== "TUNING_SMOKE_ONLY" ||
-		value.requestedCases !== 2 ||
-		value.heldoutModelCases !== 0
-	)
-		return false;
-	if (value.status === "REFUSED_OUTPUT_BUDGET")
-		return objectKeys(value, [
-			"version",
-			"kind",
-			"status",
-			"ownershipHeld",
-			"requestedCases",
-			"attemptedCases",
-			"heldoutModelCases",
-			"stopped",
-			"aggregateCost",
-		]);
-	if (
-		!objectKeys(value, [
-			"version",
-			"kind",
-			"ownershipHeld",
-			"heldoutModelCases",
-			"requestedCases",
-			"attemptedCases",
-			"stopped",
-			"cases",
-			"aggregateCost",
-		]) ||
-		!Array.isArray(value.cases) ||
-		value.cases.length > 2 ||
-		value.attemptedCases !== value.cases.length ||
-		typeof value.stopped !== "boolean" ||
-		(!value.stopped && value.cases.length !== 2)
-	)
-		return false;
-	for (const [index, item] of value.cases.entries()) {
-		if (
-			!item ||
-			item.caseId !== ["case-001", "case-008"][index] ||
-			![0, 1].includes(item.workerAttempts) ||
-			typeof item.cleanupConfirmed !== "boolean"
-		)
-			return false;
-		if (item.status === "REFUSED_OUTPUT_BUDGET") {
-			if (
-				!objectKeys(item, [
-					"caseId",
-					"runId",
-					"status",
-					"workerAttempts",
-					"cleanupConfirmed",
-				])
-			)
-				return false;
-			continue;
-		}
-		if (
-			!objectKeys(item, [
-				"caseId",
-				"runId",
-				"configurationSha256",
-				"modelPolicy",
-				"result",
-				"refused",
-				"cleanupConfirmed",
-				"workerAttempts",
-				"elapsedMs",
-				"prompt",
-				"sdk",
-				"transport",
-				"nativeValidation",
-				"outcome",
-				"toolchain",
-				"terminalUsage",
-				"aggregateCost",
-			]) ||
-			(item.result &&
-				(!parseEvaluationRecord(item.result) ||
-					item.result.caseId !== item.caseId))
-		)
-			return false;
-		const shapes = {
-			modelPolicy: ["authorIdentity", "sha256"],
-			prompt: [
-				"taskChars",
-				"systemChars",
-				"combinedChars",
-				"taskBytes",
-				"systemBytes",
-				"taskSha256",
-				"systemSha256",
-			],
-			sdk: [
-				"sdkVersion",
-				"model",
-				"correlationId",
-				"hashes",
-				"nodeSha256",
-				"toolSha256",
-				"guardSha256",
-				"evaluationDigest",
-			],
-			transport: [
-				"version",
-				"configurationDigest",
-				"requestCount",
-				"sentRequests",
-				"requestBytes",
-				"foreignCount",
-				"refusal",
-				"restored",
-				"networkContained",
-				"transportCompleteness",
-			],
-			nativeValidation: [
-				"planDigest",
-				"version",
-				"status",
-				"requiredCount",
-				"completedCount",
-				"failedCount",
-				"missingCount",
-				"additionalCount",
-				"attemptCount",
-			],
-			outcome: [
-				"observedMarkdownStatus",
-				"reviewStatus",
-				"validationStatus",
-				"scopeStatus",
-				"blockingFindingCount",
-				"publishEligible",
-			],
-			toolchain: ["lockDigest", "contentDigest", "files", "bytes", "versions"],
-			terminalUsage: ["scope", "value"],
-		};
-		for (const [key, allowed] of Object.entries(shapes))
-			if (item[key] !== null && !objectKeys(item[key], allowed)) return false;
-		if (
-			item.sdk &&
-			(!objectKeys(item.sdk.model, ["provider", "id"]) ||
-				!objectKeys(item.sdk.hashes, [
-					"auth",
-					"models",
-					"settings",
-					"sessions",
-					"extensions",
-					"sdk",
-				]) ||
-				!Object.values(item.sdk.hashes).every(sha))
-		)
-			return false;
-		if (
-			item.toolchain &&
-			(!sha(item.toolchain.lockDigest) ||
-				!sha(item.toolchain.contentDigest) ||
-				!item.toolchain.versions ||
-				Object.entries(item.toolchain.versions).some(
-					([name, version]) =>
-						name.length > 128 ||
-						!/^[A-Za-z0-9_@/.-]+$/.test(name) ||
-						typeof version !== "string" ||
-						!/^[0-9A-Za-z.+-]{1,64}$/.test(version),
-				))
-		)
-			return false;
-	}
-	return true;
-}
+export { validEvaluationOwnerFrame };
 
 export async function runPrivateEvaluation(qualityRoot, safeRoot) {
 	return await new Promise((resolve, reject) => {
@@ -237,8 +53,9 @@ export async function runPrivateEvaluation(qualityRoot, safeRoot) {
 		}, 600000);
 		let closeTimer;
 		child.once("spawn", () => send("/__qg-evaluation-start"));
+		const decoder = new StringDecoder("utf8");
 		child.stdout.on("data", (chunk) => {
-			buffer += chunk.toString();
+			buffer += decoder.write(chunk);
 			if (Buffer.byteLength(buffer) > 262144) {
 				refused = true;
 				buffer = "";
