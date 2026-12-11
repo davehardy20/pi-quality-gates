@@ -86,7 +86,7 @@ function sdk(value: unknown): boolean {
 			"guardSha256",
 			"evaluationDigest",
 		]) &&
-		member(value.sdkVersion, ["1.3.0", "1.7.0", "1.9.0"]) &&
+		member(value.sdkVersion, ["1.3.0", "1.7.0", "1.9.0", "1.9.1"]) &&
 		exact(value.model, ["provider", "id"]) &&
 		isEvaluationModelIdentifier(value.model.provider) &&
 		isEvaluationModelIdentifier(value.model.id) &&

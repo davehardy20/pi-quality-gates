@@ -30,7 +30,7 @@ const sdkRoot = realpathSync(
 const sdkVersion = JSON.parse(
 	readFileSync(join(sdkRoot, "package.json"), "utf8"),
 ).version;
-assert.ok(["1.3.0", "1.7.0", "1.9.0"].includes(sdkVersion));
+assert.ok(["1.3.0", "1.7.0", "1.9.0", "1.9.1"].includes(sdkVersion));
 const safeTools = [
 	"git_inspect_safe",
 	"run_biome",

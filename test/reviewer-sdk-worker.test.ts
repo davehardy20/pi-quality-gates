@@ -1155,7 +1155,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 		expect(result.startupIdentity).toBeUndefined();
 	});
-	it.each(["1.3.0", "1.7.0", "1.9.0"])(
+	it.each(["1.3.0", "1.7.0", "1.9.0", "1.9.1"])(
 		"accepts SDK %s through parent validation and closed worker startup",
 		async (sdkVersion) => {
 			const f = supervisedFixture(false, { sdkVersion });
@@ -1175,7 +1175,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		},
 	);
 
-	for (const sdkVersion of ["1.3.1", "1.7.1", "1.8.0", "1.9.1", "2.0.0"]) {
+	for (const sdkVersion of ["1.3.1", "1.7.1", "1.8.0", "1.9.2", "2.0.0"]) {
 		it(`rejects unsupported SDK ${sdkVersion} before credentials or spawn`, async () => {
 			const f = supervisedFixture(false, { sdkVersion });
 			const result = await f.run();

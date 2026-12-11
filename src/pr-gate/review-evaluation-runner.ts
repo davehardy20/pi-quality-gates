@@ -129,7 +129,7 @@ function safeSdk(result: ReviewerResult | undefined) {
 	const identity = result?.startupIdentity;
 	if (
 		!identity ||
-		!["1.3.0", "1.7.0", "1.9.0"].includes(identity.sdkVersion) ||
+		!["1.3.0", "1.7.0", "1.9.0", "1.9.1"].includes(identity.sdkVersion) ||
 		!modelId(identity.model.provider) ||
 		!modelId(identity.model.id) ||
 		!/^[a-f0-9-]{36}$/.test(identity.correlationId)
