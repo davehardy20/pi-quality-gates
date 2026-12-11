@@ -1622,7 +1622,16 @@ export function createLinterOrchestrator(
 			description:
 				"Run lint on optional file paths. --no-fix reports only; --retry-overflow retries blocked coverage; --recover-overflow=JSONL [--epoch=ID] replays a complete original manifest.",
 			handler: async (args, ctx) => {
-				if (ctx.cwd && resolve(ctx.cwd) !== cwd()) await initialize(ctx);
+				const root = resolve(ctx.cwd || cwd());
+				let transition = initializing;
+				if (ctx.cwd && root !== cwd() && transition?.root !== root) {
+					const operation = initialize(ctx);
+					transition = initializing;
+					await operation;
+				}
+				if (transition && !(await awaitInitialization(root, transition)))
+					return;
+				if (root !== cwd()) return;
 				if (state.runInProgress) {
 					safeNotify(
 						ctx,

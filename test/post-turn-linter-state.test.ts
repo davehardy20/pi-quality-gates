@@ -371,6 +371,66 @@ describe("post-turn linter state transitions", () => {
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
+	it("defers manual lint until a held retry finishes ledger attachment", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let hold = false;
+		let entered!: () => void;
+		let release!: () => void;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			attach: async (...args) => {
+				if (hold) {
+					entered();
+					await gate;
+				}
+				return store.attach(...args);
+			},
+		};
+		let finish!: (value: CombinedValidationOutcome) => void;
+		let first = true;
+		const f = await fixture(
+			async (files) => {
+				if (first) {
+					first = false;
+					return new Promise((resolve) => {
+						finish = resolve;
+					});
+				}
+				return clean(files);
+			},
+			0,
+			{ cwd: "/repo", overflowLedger: ledger },
+		);
+		const old = f.turn([a]);
+		await vi.waitFor(() => expect(f.runChecks).toHaveBeenCalledOnce());
+		const init = f.orchestrator.initialize(f.ctx as never);
+		await vi.advanceTimersByTimeAsync(1500);
+		await init;
+		hold = true;
+		finish(clean([a]));
+		await old;
+		await entering;
+		let completed = false;
+		const manual = f.manual(`${b} --no-fix`)?.then(() => {
+			completed = true;
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(completed).toBe(false);
+		expect(f.runChecks).toHaveBeenCalledOnce();
+		release();
+		await manual;
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual([b]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("restores pending overflow for its root and never merges another root's obligations", async () => {
 		vi.useFakeTimers();
 		const files = Array.from({ length: 1001 }, (_, i) => `/repo/${i}.ts`);
