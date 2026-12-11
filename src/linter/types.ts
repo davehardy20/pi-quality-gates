@@ -1,13 +1,26 @@
 export type ValidationKind = "clean" | "findings" | "tool-error";
 
+export interface ProjectValidation {
+	root: string;
+	key: string;
+	clean: boolean;
+}
+
+export interface ValidationScope {
+	files: string[];
+	projectRoots: string[];
+}
+
 export interface ValidationOutcome {
 	kind: ValidationKind;
 	report: string;
 	affectedFiles: string[];
 	signature: string;
+	validationScope?: ValidationScope;
+	projectValidations?: ProjectValidation[];
 	/** Files the adapter actually submitted to its validation engine. */
 	checkedFiles?: string[];
-	/** Files with affirmative successful validation, safe to cache as clean. */
+	/** Files with affirmative successful validation. */
 	cleanFiles?: string[];
 	/** Failed tool coverage must survive composition with findings. */
 	hasToolErrors?: boolean;

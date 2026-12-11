@@ -76,7 +76,9 @@ Spawns CLI linters as child processes. Three execution modes:
 | `workspace` | Groups by project root (walks up to `Cargo.toml`, `package.json`, `.tflint.hcl`, `.git`); no file args |
 | `project-root` | Groups by explicit `rootMarker`; no file args |
 
-Exit-code semantics: 0 → `clean`; a non-zero exit **with diagnostics** → `findings`; a non-zero exit without output, a spawn error/timeout, or a command-prefixed error result → `tool-error`.
+Ruff bare/absolute `ruff`/`ruff.exe` recognizes its exact `All checks passed!` banner only with exit zero. Real exit-zero diagnostics remain findings; Ruff exits greater than one are tool errors. Wrapper commands retain generic conventions. Other diagnostics (including `gofmt -l` exit-zero findings) remain findings; silent nonzero exits, spawn failures, cancellation, overflow and timeouts are tool errors.
+
+CLI adapters now use the bounded owned runner and accept optional cancellation/cleanup notification arguments. POSIX settlement and quarantine follow the runner contract below; Windows descendants remain unverified. Adapter results carry explicit file/project scope metadata. Pipeline scope enforcement and full lifecycle cancellation integration follow in the dependent change.
 
 **Biome special handling**: `BIOME_ROOT_MARKERS` (`biome.json`, `biome.jsonc`, `package.json`, `.git`) and `groupFilesByExecutionCwd` run Biome from the project root holding its config. That cwd must always contain the file: Biome aborts with an internal `ignore` crate panic (`Message: path is expected to be under the root`) when an argument lies outside its working directory, and because that crash output carries no path-localized findings the report degrades to a phantom affected file (`Affected files: Source Location: /Users/runner/.cargo/...`). When no marker root exists, the caller cwd is used only if the file lives under it, otherwise the file's own directory — so scratch files written outside any project (for example under `/tmp`) get linted rather than crashing the run.
 
@@ -214,7 +216,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/orchestrator.ts` | Central state machine: lifecycle, events, commands, state |
 | `src/linter/pipeline.ts` | Adapter orchestration and execution |
 | `src/linter/linux-process-group.ts` | Bounded Linux process-state observation; zombie-only groups have no executable members |
-| `src/linter/owned-command.ts` | Standalone bounded CLI runner; Linux zombie-only groups count as terminated; integration follows separately |
+| `src/linter/owned-command.ts` | Bounded CLI runner; Linux zombie-only groups count as terminated; lifecycle integration follows separately |
 | `src/linter/config-loader.ts` | Configuration loading and JSONC parsing |
 | `src/linter/types.ts` | Core type definitions |
 | `src/linter/core.ts` | Deprecated backward-compatibility re-export shim |
@@ -229,4 +231,4 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/adapters/markdownlint.ts` | Markdownlint adapter wrapper |
 | `src/linter/adapters/lsp.ts` | LSP diagnostics adapter |
 
-The standalone runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. The full linter integration follows in a dependent change.
+The standalone runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. CLI adapters use this runner; full lifecycle integration follows in a dependent change.

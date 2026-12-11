@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   isWithinDirectory,
   normalizeAndSortPaths,
 } from "../../shared/path-utils.js";
+import { runOwnedCommand } from "../owned-command.js";
 import type { CliLinterDefinition, ValidationOutcome } from "../types.js";
 import { resolveBiomeExecution } from "./biome-command.js";
 import type { LinterAdapter } from "./types.js";
@@ -40,13 +40,24 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
     run: async (
       filePaths: string[],
       cwd: string,
+      signal?: AbortSignal,
+      onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
     ): Promise<ValidationOutcome> => {
-      const result = await runCliLinter(filePaths, linter, timeoutMs, cwd);
+      const result = await runCliLinter(
+        filePaths,
+        linter,
+        timeoutMs,
+        cwd,
+        signal,
+        onCleanupUnconfirmed,
+      );
       return {
         kind: result.kind,
         report: `--- ${result.name} (${result.fileCount} file${result.fileCount === 1 ? "" : "s"}) ---\n${result.output}`,
         affectedFiles: result.kind === "findings" ? result.affectedFiles : [],
         signature: result.output,
+        validationScope: result.validationScope,
+        projectValidations: result.projectValidations,
         ...(result.kind === "tool-error"
           ? { hasToolErrors: true, toolErrorFiles: filePaths }
           : {}),
@@ -68,6 +79,8 @@ interface CliRunResult {
   output: string;
   fileCount: number;
   affectedFiles: string[];
+  validationScope?: import("../types.js").ValidationScope;
+  projectValidations?: import("../types.js").ProjectValidation[];
 }
 
 async function runCliLinter(
@@ -75,6 +88,8 @@ async function runCliLinter(
   linter: CliLinterDefinition,
   timeoutMs: number,
   defaultCwd: string,
+  signal?: AbortSignal,
+  onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
 ): Promise<CliRunResult> {
   const existingFiles = await filterExistingFiles(filePaths);
   if (existingFiles.length === 0) {
@@ -97,7 +112,15 @@ async function runCliLinter(
     const rootGroups = groupFilesByRoot(existingFiles, marker);
     const results = await Promise.all(
       Array.from(rootGroups.entries()).map(([root, files]) =>
-        runCliCommand(files, linter, timeoutMs, root, true),
+        runCliCommand(
+          files,
+          linter,
+          timeoutMs,
+          root,
+          true,
+          signal,
+          onCleanupUnconfirmed,
+        ),
       ),
     );
     return mergeCliRunResults(results);
@@ -119,6 +142,8 @@ async function runCliLinter(
         timeoutMs,
         executionCwd,
         false,
+        signal,
+        onCleanupUnconfirmed,
       );
       if (result.kind === "tool-error") {
         return result;
@@ -197,6 +222,36 @@ async function runCliCommand(
   timeoutMs: number,
   cwd: string,
   noFileArgs: boolean,
+  signal?: AbortSignal,
+  onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
+): Promise<CliRunResult> {
+  const root = noFileArgs ? await fs.realpath(cwd).catch(() => null) : null;
+  const result = await executeCliCommand(
+    filePaths,
+    linter,
+    timeoutMs,
+    cwd,
+    noFileArgs,
+    signal,
+    onCleanupUnconfirmed,
+  );
+  return {
+    ...result,
+    validationScope: { files: filePaths, projectRoots: root ? [root] : [] },
+    projectValidations: root
+      ? [{ root, key: adapterKey(linter), clean: result.kind === "clean" }]
+      : [],
+  };
+}
+
+async function executeCliCommand(
+  filePaths: string[],
+  linter: CliLinterDefinition,
+  timeoutMs: number,
+  cwd: string,
+  noFileArgs: boolean,
+  signal?: AbortSignal,
+  onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
 ): Promise<CliRunResult> {
   if (filePaths.length === 0) {
     return {
@@ -227,6 +282,8 @@ async function runCliCommand(
     timeoutMs,
     cwd,
     execution.biomeBinary,
+    signal,
+    onCleanupUnconfirmed,
   );
 
   if (
@@ -247,6 +304,16 @@ async function runCliCommand(
       kind: "tool-error",
       name: linter.name,
       output: `Error running ${linter.command}: exit ${result.exitCode} without diagnostics`,
+      fileCount: filePaths.length,
+      affectedFiles: [],
+    };
+  }
+
+  if (isRuffCommand(linter.command) && result.exitCode > 1) {
+    return {
+      kind: "tool-error",
+      name: linter.name,
+      output: result.output,
       fileCount: filePaths.length,
       affectedFiles: [],
     };
@@ -277,11 +344,23 @@ function mergeCliRunResults(results: CliRunResult[]): CliRunResult {
     };
   }
 
+  const metadata = {
+    validationScope: {
+      files: normalizeAndSortPaths(
+        results.flatMap((r) => r.validationScope?.files ?? []),
+      ),
+      projectRoots: normalizeAndSortPaths(
+        results.flatMap((r) => r.validationScope?.projectRoots ?? []),
+      ),
+    },
+    projectValidations: results.flatMap((r) => r.projectValidations ?? []),
+  };
   const name = results[0].name;
   const toolErrors = results.filter((r) => r.kind === "tool-error");
   if (toolErrors.length > 0) {
     return {
       kind: "tool-error",
+      ...metadata,
       name,
       output: toolErrors
         .map((r) => r.output)
@@ -299,6 +378,7 @@ function mergeCliRunResults(results: CliRunResult[]): CliRunResult {
     .trim();
   return {
     kind: output ? "findings" : "clean",
+    ...metadata,
     name,
     output,
     fileCount: results.reduce((sum, r) => sum + r.fileCount, 0),
@@ -353,6 +433,10 @@ function isBiomeDiffHunkLine(rawPath: string): boolean {
   return rawPath.includes("│");
 }
 
+function isRuffCommand(command: string): boolean {
+  return /(?:^|[/\\])ruff(?:\.exe)?$/i.test(command);
+}
+
 function normalizeCliOutput(
   command: string,
   output: string,
@@ -360,6 +444,13 @@ function normalizeCliOutput(
 ): string {
   const trimmed = output.trim();
   if (!trimmed) return "";
+
+  if (
+    isRuffCommand(command) &&
+    exitCode === 0 &&
+    trimmed === "All checks passed!"
+  )
+    return "";
 
   if (command === "gofmt" && exitCode === 0) {
     return trimmed
@@ -546,70 +637,33 @@ async function spawnCommand(
   timeoutMs: number,
   cwd?: string,
   biomeBinary?: string,
+  signal?: AbortSignal,
+  onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
 ): Promise<{ output: string; exitCode: number | null }> {
-  return new Promise((resolve) => {
-    let env: NodeJS.ProcessEnv | undefined;
-    if (biomeBinary) {
-      env = { ...process.env };
-      // Windows environment names are case-insensitive. Remove every variant,
-      // then force only the validated matching native binary, without preloads.
-      for (const key of Object.keys(env)) {
-        if (
-          ["BIOME_BINARY", "NODE_OPTIONS", "NODE_PATH"].includes(
-            key.toUpperCase(),
-          )
-        ) {
-          delete env[key];
-        }
+  let env: NodeJS.ProcessEnv | undefined;
+  if (biomeBinary) {
+    env = { ...process.env };
+    // Windows environment names are case-insensitive. Remove every variant,
+    // then force only the validated matching native binary, without preloads.
+    for (const key of Object.keys(env)) {
+      if (
+        ["BIOME_BINARY", "NODE_OPTIONS", "NODE_PATH"].includes(
+          key.toUpperCase(),
+        )
+      ) {
+        delete env[key];
       }
-      env.BIOME_BINARY = biomeBinary;
     }
-    const proc = spawn(command, args, {
-      stdio: ["ignore", "pipe", "pipe"],
-      ...(cwd ? { cwd } : {}),
-      ...(env ? { env } : {}),
-    });
-    let stdout = "";
-    let stderr = "";
-    let finished = false;
-
-    const timer = setTimeout(() => {
-      if (finished) return;
-      finished = true;
-      proc.kill("SIGKILL");
-      resolve({
-        output: `Error running ${command}: timed out after ${timeoutMs}ms`,
-        exitCode: null,
-      });
-    }, timeoutMs);
-
-    proc.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
-    });
-
-    proc.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-
-    proc.on("error", (error) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      resolve({
-        output: `Error running ${command}: ${error instanceof Error ? error.message : String(error)}`,
-        exitCode: null,
-      });
-    });
-
-    proc.on("close", (code) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      resolve({
-        output: [stdout, stderr].filter(Boolean).join("\n"),
-        exitCode: code,
-      });
-    });
+    env.BIOME_BINARY = biomeBinary;
+  }
+  return runOwnedCommand({
+    command,
+    args,
+    timeoutMs,
+    cwd,
+    env,
+    signal,
+    onCleanupUnconfirmed,
   });
 }
 

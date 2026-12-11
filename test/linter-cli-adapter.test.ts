@@ -61,6 +61,53 @@ function noMarkerRoot(): string | null {
 }
 
 describe("linter cli adapter", () => {
+  it.each(["ruff", "/trusted/bin/ruff", "C:\\tools\\ruff.exe"])(
+    "recognizes only Ruff's exit-zero success banner for %s",
+    (command) => {
+      expect(
+        cliAdapterTest.normalizeCliOutput(command, "All checks passed!\n", 0),
+      ).toBe("");
+      expect(
+        cliAdapterTest.normalizeCliOutput(
+          command,
+          "x.py:1:1: F401 unused\n",
+          0,
+        ),
+      ).toContain("F401");
+      expect(
+        cliAdapterTest.normalizeCliOutput(command, "All checks passed!", 1),
+      ).toBe("All checks passed!");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "classifies actual Ruff command executions including --exit-zero diagnostics and abnormal errors",
+    async () => {
+      const cwd = temporaryRoot("qg-ruff-status-");
+      const command = join(cwd, "ruff");
+      const file = join(cwd, "x.py");
+      writeFileSync(file, "x = 1\n");
+      writeFileSync(
+        command,
+        `#!${process.execPath}\nif(process.argv.includes('--fail')) {console.error('invalid configuration');process.exit(2)}; if(process.argv.includes('--exit-zero')) console.log('x.py:1:1: F401 unused'); else console.log('All checks passed!');`,
+        { mode: 0o755 },
+      );
+      const run = (args: string[]) =>
+        createCliAdapter({
+          linter: { type: "cli", name: "Ruff", command, args },
+        }).run([file], cwd);
+      expect((await run(["check"])).kind).toBe("clean");
+      expect((await run(["check", "--exit-zero"])).kind).toBe("findings");
+      expect((await run(["check", "--fail"])).kind).toBe("tool-error");
+    },
+  );
+
+  it("does not suppress another command's output", () => {
+    expect(
+      cliAdapterTest.normalizeCliOutput("custom", "All checks passed!", 0),
+    ).toBe("All checks passed!");
+  });
+
   it("reports a silent nonzero exit as a tool error", async () => {
     const adapter = createCliAdapter({
       linter: {
