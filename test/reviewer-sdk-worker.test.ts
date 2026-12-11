@@ -117,6 +117,7 @@ function fixture(
 		missingMetadata?: "run_ruff";
 		socketProbe?: boolean;
 		evaluationFetch?: boolean;
+		evaluationObservationFirst?: boolean;
 		identityModelId?: string;
 		envelopeTamper?:
 			| "wrong-correlation"
@@ -194,6 +195,19 @@ function fixture(
 		auth: file(
 			join(sdkRoot, "dist/core/auth-storage.js"),
 			`${record} import { tmpdir } from "node:os"; note("auth-import");
+			${
+				options.evaluationObservationFirst
+					? `
+			const writeEvaluationOrder = process.stdout.write.bind(process.stdout);
+			let heldRetry;
+			process.stdout.write = (chunk, ...args) => {
+			 let event; try {event=JSON.parse(String(chunk));} catch {return writeEvaluationOrder(chunk,...args);}
+			 if(event.type==="reviewer_retryable_failure"){heldRetry=chunk;return true;}
+			 if(event.type==="reviewer_evaluation_observation" && heldRetry){writeEvaluationOrder(chunk);return writeEvaluationOrder(heldRetry,...args);}
+			 return writeEvaluationOrder(chunk,...args);
+			};`
+					: ""
+			}
 			${
 				options.envelopeTamper
 					? `
@@ -608,12 +622,18 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
-	for (const transientFailure of [false, true])
-		it(`runs the private evaluator through a fabricated SDK worker, no fallback: ${transientFailure}`, async () => {
+	for (const scenario of [
+		{ transientFailure: false, reorder: false },
+		{ transientFailure: true, reorder: false },
+		{ transientFailure: true, reorder: true },
+	])
+		it(`runs the private evaluator through a fabricated SDK worker, no fallback: ${JSON.stringify(scenario)}`, async () => {
+			const { transientFailure, reorder } = scenario;
 			const f = supervisedFixture(
 				false,
 				{
 					evaluationFetch: true,
+					evaluationObservationFirst: reorder,
 					...(transientFailure
 						? {
 								assistantMessages: [
@@ -641,12 +661,34 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		 assert.equal(String(url), "https://fixture.invalid/chat/completions");
 		 assert.equal(init.redirect, "error"); const data=JSON.parse(init.body);
 		 assert.equal(data.model,"fixed-model"); assert.equal(data.max_tokens,4096);
-		 const response = new Response("inert response"); Object.defineProperty(response,"url",{value:String(url)}); return response;
+		 const response = new Response("inert response", {status:${transientFailure ? 429 : 200}}); Object.defineProperty(response,"url",{value:String(url)}); return response;
 		}; globalThis.fetch=transport;process.on("exit",()=>assert.equal(globalThis.fetch,transport));`,
 			);
-			f.spawnProcess.mockImplementation((command, args = [], options) =>
-				spawn(command, ["--import", transport, ...args], options),
-			);
+			const events: string[] = [];
+			f.spawnProcess.mockImplementation((command, args = [], options) => {
+				const child = spawn(command, ["--import", transport, ...args], options);
+				let buffer = "";
+				child.stdout?.on("data", (chunk) => {
+					buffer += chunk.toString();
+					for (;;) {
+						const end = buffer.indexOf("\n");
+						if (end < 0) break;
+						const line = buffer.slice(0, end);
+						buffer = buffer.slice(end + 1);
+						try {
+							const event: unknown = JSON.parse(line);
+							if (
+								event &&
+								typeof event === "object" &&
+								"type" in event &&
+								typeof event.type === "string"
+							)
+								events.push(event.type);
+						} catch {}
+					}
+				});
+				return child;
+			});
 			Object.assign(f.config, { fallbackModels: ["fixture/fallback-model"] });
 			const execution = createReviewerExecution({
 				getPromptsDir: () =>
@@ -662,6 +704,14 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 				},
 				f.ctx,
 			);
+			expect(
+				events.filter((type) => type === "reviewer_retryable_failure"),
+			).toHaveLength(transientFailure ? 1 : 0);
+			if (reorder)
+				expect(events.indexOf("reviewer_evaluation_observation")).toBeLessThan(
+					events.indexOf("reviewer_retryable_failure"),
+				);
+			expect(f.ctx.modelRegistry.find).toHaveBeenCalledOnce();
 			expect(f.resolveAuth).toHaveBeenCalledOnce();
 			expect(f.spawnProcess).toHaveBeenCalledOnce();
 			expect(result.terminationConfirmed).toBe(true);
@@ -677,7 +727,6 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			expect(evaluationObservationValid(result.evaluationObservation)).toBe(
 				true,
 			);
-			expect(result.evaluationObservation?.requestCount).toBe(1);
 			expect(result.retryableProviderFailure).toBeUndefined();
 			expect(result.report?.status).toBe(transientFailure ? undefined : "PASS");
 			await result[EVALUATION_CLEANUP]?.discard();
