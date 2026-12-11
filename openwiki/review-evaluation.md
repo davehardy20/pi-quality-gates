@@ -55,12 +55,31 @@ clean **tuning** case (`case-001`, `case-008`). Holdouts must remain unrun by th
 model during initial tuning. A local validation pass is not review-quality
 measurement, provider compatibility evidence or a PASS token.
 
-Later scoring requires independent semantic adjudication bound to immutable
+The inert `review-evaluation-results.ts` module projects at most 32 findings
+into a strict 64 KiB record. It preserves only relative catalog paths, bounded
+text and explicit location/redaction uncertainty; it drops raw summaries, tool
+logs and private output. Any field, count or total-size overflow refuses the
+whole quality record. Only the later private owner can establish completion
+from actual dispatch, native validation, capture, process and budget facts. A
+missing or proof-blocked report cannot become a clean result.
+
+Scoring requires independent semantic adjudication bound to immutable
 manifest/result hashes. Location overlap alone cannot establish a true positive;
 unlabelled findings stay pending. Duplicate root causes, pre-existing blocking
 noise and advisory findings need separate counts. Incomplete cases are excluded
-from quality denominators, and empty denominators are unknown. Two tuning runs
-cannot establish general precision or recall.
+from quality denominators, and empty denominators are unknown. Blocking WARNING/CRITICAL findings cannot be reclassified as advisory by the
+scorer. It counts distinct detected root causes, duplicate blocking candidates,
+false positives, confirmed pre-existing blocking noise and NIT/advisory
+observations separately. `precision` excludes confirmed pre-existing findings
+from its false-claim denominator. `introducedDefectPrecision` additionally counts
+pre-existing blocking noise in its denominator, measuring whether blocking
+feedback stays within the changed defect scope. Both use deduplicated detected
+roots; duplicate blocking candidates remain a separate count. Neither metric
+should be reported without its named denominator and raw category counts. A NIT-only root match
+does not satisfy blocking recall. Each completed case needs an explicit
+adjudication, including a clean case with no findings. Two tuning runs cannot
+establish general precision or recall. These pure functions have no model,
+review-start, token or publication authority.
 
 Source: `src/pr-gate/review-evaluation-corpus.ts`,
 `src/pr-gate/review-evaluation-fixture.ts`,
