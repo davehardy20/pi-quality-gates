@@ -95,6 +95,42 @@ describe("bounded overflow coverage ledger", () => {
 		).toBeNull();
 	});
 
+	it("discards the last staged recovery chunk when cancellation arrives during its write", async () => {
+		const f = await fixture();
+		const abort = new AbortController();
+		let cancelAtFlush = false;
+		const ledger = createOverflowLedger({
+			...f.store,
+			create: async (...args: Parameters<typeof f.store.create>) => {
+				const ref = await f.store.create(...args);
+				if (cancelAtFlush && args[3]) abort.abort();
+				return ref;
+			},
+		});
+		await ledger.attach(f.root, 1, null);
+		const file = join(f.root, "a.ts");
+		let head = await ledger.ingest(null, f.root, 1, [file]);
+		head = required(await ledger.markFailed(f.root, 1));
+		const replay = join(f.root, "replay.jsonl");
+		manifest(replay, [file]);
+		const before = readdirSync(f.directory)
+			.filter((name) => !name.startsWith("."))
+			.sort();
+		cancelAtFlush = true;
+		await expect(
+			ledger.recover(head, replay, 1, undefined, abort.signal),
+		).rejects.toMatchObject({ name: "AbortError" });
+		expect(ledger.current(f.root, 1)).toEqual(head);
+		expect(
+			readdirSync(f.directory)
+				.filter((name) => !name.startsWith("."))
+				.sort(),
+		).toEqual(before);
+		cancelAtFlush = false;
+		head = required(await ledger.recover(head, replay, 1));
+		expect(await ledger.next(head)).toEqual([file]);
+	});
+
 	it("preserves original duplicate/order identity and drains bounded unique paths", async () => {
 		const f = await fixture();
 		const a = join(f.root, "a.ts"),

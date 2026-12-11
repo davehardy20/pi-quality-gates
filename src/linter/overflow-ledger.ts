@@ -342,6 +342,7 @@ export function createOverflowLedger(
 			}
 			finishEpoch();
 			await flush();
+			signal?.throwIfAborted();
 			if (
 				identity !== head.identity ||
 				epochs !== head.epochs ||
@@ -352,7 +353,6 @@ export function createOverflowLedger(
 			await store.discard(recovered);
 			throw error;
 		}
-		signal?.throwIfAborted();
 		return save(head.root, generation, recovered, head.owner);
 	}
 	const roots = new Map<
