@@ -1,4 +1,5 @@
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -117,7 +118,11 @@ async function run(
 				terminationConfirmed: true,
 				command: "fixture",
 			};
-			if (mode === "clean" || mode === "discard-failure")
+			if (
+				mode === "clean" ||
+				mode === "discard-failure" ||
+				mode === "expire-retained"
+			)
 				value[TERMINAL_ASSESSMENT] = observed;
 			if (mode === "overflow") {
 				value.report = null;
@@ -138,7 +143,10 @@ async function run(
 		getBaseRef: () => "master",
 		verifyRef: () => true,
 		isWorktreeClean: () => {
-			if (mode === "expire-before-stamp" && reviewer.mock.calls.length)
+			if (
+				(mode === "expire-before-stamp" || mode === "expire-retained") &&
+				reviewer.mock.calls.length
+			)
 				clock = 100_000_000;
 			return true;
 		},
@@ -187,6 +195,22 @@ describe("proof-blocked terminal assessment retention", () => {
 			publishEligible: false,
 			reviewStatus: "CANNOT_REVIEW",
 			validationStatus: "NOT_RUN",
+		});
+	});
+
+	it("late deadline cleanup never promises a discarded assessment or digest", async () => {
+		const value = await run("PASS", "NOT_RUN", "expire-retained");
+		expect(value.writer).toHaveBeenCalledOnce();
+		expect(existsSync(required(value.directory))).toBe(false);
+		expect(value.state.tokens.size).toBe(0);
+		expect(value.result.message).toContain("deadline");
+		expect(value.result.message).not.toContain("retained privately");
+		expect(value.result.message).not.toContain("assessment is parseable");
+		expect(value.result.outcome?.assessmentSidecar).toBeUndefined();
+		expect(value.result.outcome).toMatchObject({
+			reviewStatus: "CANNOT_REVIEW",
+			validationStatus: "NOT_RUN",
+			publishEligible: false,
 		});
 	});
 

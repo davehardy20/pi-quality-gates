@@ -221,8 +221,8 @@ retains no PASS token. A bounded preview explains the assessment and validation
 failure; the full once-redacted terminal text is retained in an owner-private
 assessment-only sidecar (up to 262,144 UTF-8 bytes), with digest metadata.
 It contains no system prompt, extra transport data, stderr, tool output or
-earlier/retry turns. The outcome exposes only a present/digest fact. Cancellation
-or shutdown discards this retention before releasing review ownership; failed
+earlier/retry turns. The outcome exposes only a present/digest fact. Cancellation,
+timeout or shutdown discards this retention before releasing review ownership; failed
 cleanup retains the slot. Nothing is reparsed from a sidecar to grant authority.
 
 The current orchestrator adapter does not supply a selected terminal-assistant

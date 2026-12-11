@@ -835,8 +835,6 @@ export function createPrReviewDispatch(
 			headSha: reviewedHeadSha,
 			requiredCount: plan.runnerCommands.length,
 		});
-		facts.result = result;
-		facts.timedOut = result.timedOut || deadline.remainingMs() <= 0;
 		const observed = result[TERMINAL_ASSESSMENT];
 		facts.assessment =
 			observed?.report ??
@@ -901,10 +899,20 @@ export function createPrReviewDispatch(
 		facts.cancelled = Boolean(input.signal?.aborted);
 		// The existing stamp sink already checked its authorization deadline.
 		// A later clock tick must not contradict that decision in observations/cache.
-		if (!result.stamped)
-			facts.timedOut ||= Boolean(
-				facts.deadline && facts.deadline.remainingMs() <= 0,
-			);
+		const lateDeadlineExpiry =
+			!result.stamped &&
+			Boolean(facts.deadline && facts.deadline.remainingMs() <= 0);
+		facts.timedOut ||= lateDeadlineExpiry;
+		// Final observation can discover expiry after a retention message was built.
+		// Replace that message before discarding the sidecar it would advertise.
+		if (lateDeadlineExpiry && facts.deadline) {
+			result = {
+				...result,
+				report: null,
+				blocked: true,
+				message: reviewDeadlineDiagnostic(facts.deadline),
+			};
+		}
 		if ((facts.cancelled || facts.timedOut) && facts.assessmentSidecar) {
 			try {
 				await facts.assessmentSidecar.discard();
