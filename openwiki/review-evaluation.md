@@ -131,8 +131,35 @@ adjudication, including a clean case with no findings. Two tuning runs cannot
 establish general precision or recall. These pure functions have no model,
 review-start, token or publication authority.
 
+## Initial tuning observations — 2026-12-11
+
+The one authorized batch ran against merged source
+`67dc45a74a0397ddbf5dd36715bda6172e7ffc2c`, using Pi SDK 1.9.0 and the normal
+first eligible reviewer, `zai/glm-5.3`. Its bounded result SHA-256 is
+`b598daa872b4fb9a0b95173fb5a19b0fb8016fb7fec043744205247741a39be8`.
+Source/build provenance was unchanged before and after the batch.
+
+| Tuning case | Assessment | Native validation | Cleanup | Observed requests |
+| --- | --- | --- | --- | --- |
+| `case-001` — buggy | INCOMPLETE / CANNOT_REVIEW | NOT_RUN | Confirmed | 1 |
+| `case-008` — clean control | INCOMPLETE / CANNOT_REVIEW | NOT_RUN | Confirmed | 1 |
+
+Both cases used one worker, and neither produced a usable assessment. Their
+empty finding arrays are not clean results. No ownership remained held, no
+foreign request was observed, and no holdout was run. The batch exited with
+status 1. It was not retried and no fallback or prompt tuning was used.
+
+The configured ZAI provider had reported a five-hour usage limit during the
+preceding normal PR review. The pilot exports no raw provider errors, so its
+records establish incomplete observations rather than a specific HTTP failure
+cause. Excluding both incomplete cases leaves zero completed assessments and
+unknown precision/recall; aggregate cost also remains unknown. These results
+do not establish a review-quality baseline or measured improvement. A later
+quality run needs a separately approved cohort and usable provider capacity;
+the initial one-shot ledger must remain intact.
+
 Source: `src/pr-gate/review-evaluation-corpus.ts`,
 `review-evaluation-fixture.ts`, `review-evaluation-results.ts`,
 `review-evaluation-runner.ts`, `review-evaluation-owner.ts`, `review-evaluation-wire.ts`;
 `scripts/reviewer-evaluation-{run,live,provenance,backend-check}.mjs`;
-`test/review-evaluation-{corpus,results,runner,capture-cleanup}.test.ts`.
+`test/review-evaluation-{corpus,results,runner,wire,capture-cleanup}.test.ts`.
