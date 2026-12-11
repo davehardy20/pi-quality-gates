@@ -84,6 +84,20 @@ const facts = (overrides: Partial<OutcomeFacts> = {}): OutcomeFacts => ({
 });
 
 describe("parent-owned review outcome v1", () => {
+	it.each(["runId", "headSha"] as const)(
+		"does not report native PASS for a malformed owner %s even if raw proof repeats it",
+		(key) => {
+			const value = result();
+			const proof = present(value[VALIDATION_EVIDENCE]);
+			proof[key] = "malformed";
+			const outcome = buildReviewOutcome(
+				facts({ [key]: "malformed", result: value, publishEligible: false }),
+			);
+			expect(outcome.validationStatus).toBe("NOT_RUN");
+			expect(outcome[key]).toBeNull();
+		},
+	);
+
 	it("separates assessment, native validation, captured material and existing eligibility", () => {
 		const outcome = buildReviewOutcome(facts());
 		expect(outcome).toMatchObject({

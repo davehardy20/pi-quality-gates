@@ -75,6 +75,12 @@ function exactSha(value: unknown): value is string {
 		typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
 	);
 }
+function ownerRunId(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
+	);
+}
 export function validationStatus(
 	facts: OutcomeFacts,
 ): ReviewOutcome["validationStatus"] {
@@ -82,8 +88,8 @@ export function validationStatus(
 	const { result, runId, headSha, expectedCount } = facts;
 	if (
 		!result ||
-		!runId ||
-		!headSha ||
+		!ownerRunId(runId) ||
+		!exactSha(headSha) ||
 		!Number.isSafeInteger(expectedCount) ||
 		(expectedCount ?? 0) <= 0 ||
 		facts.cancelled ||
@@ -119,11 +125,7 @@ export function validationStatus(
 }
 export function buildReviewOutcome(facts: OutcomeFacts): ReviewOutcome {
 	const headSha = exactSha(facts.headSha) ? facts.headSha : null;
-	const runId =
-		facts.runId &&
-		/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(facts.runId)
-			? facts.runId
-			: null;
+	const runId = ownerRunId(facts.runId) ? facts.runId : null;
 	const assessment =
 		facts.cancelled || facts.timedOut ? undefined : facts.assessment;
 	const blocking = assessment?.findings.filter(

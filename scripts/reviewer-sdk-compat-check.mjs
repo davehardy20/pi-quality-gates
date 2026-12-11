@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { TERMINAL_ASSESSMENT } from "../dist/pr-gate/review-observations.js";
 import { buildReviewOutcome } from "../dist/pr-gate/review-outcome.js";
 import { spawnReviewer } from "../dist/pr-gate/reviewer.js";
+import { writeReviewerAssessment } from "../dist/pr-gate/reviewer-failure-output.js";
 import { validationEvidence } from "../dist/pr-gate/validation-runtime.js";
 import {
 	createValidationManifest,
@@ -346,6 +347,29 @@ import assert from "node:assert/strict";
 					assert.equal(outcome.reviewStatus, "PASS");
 					assert.equal(outcome.validationStatus, reconciled.validation.status);
 					assert.equal(outcome.publishEligible, false);
+					if (
+						scenario.proof === "missing" ||
+						scenario.proof === "phase-failed"
+					) {
+						const retained = await writeReviewerAssessment(candidate);
+						try {
+							assert.equal(
+								readFileSync(join(retained.directory, "assessment.md"), "utf8"),
+								report,
+							);
+							assert.equal(
+								JSON.parse(
+									readFileSync(
+										join(retained.directory, "assessment.json"),
+										"utf8",
+									),
+								).sha256,
+								candidate.sha256,
+							);
+						} finally {
+							await retained.discard();
+						}
+					}
 				}
 			}
 			if (scenario.status) {
