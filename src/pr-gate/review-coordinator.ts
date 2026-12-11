@@ -214,6 +214,7 @@ export function createReviewCoordinator(
 		run: Run,
 		result?: PrReviewDispatchResult,
 		failed = false,
+		cleanupSettled = false,
 	): Promise<void> {
 		const retained = result?.[RETAINED_ASSESSMENT] ?? run.retainedAssessment;
 		if (disposed || active !== run) {
@@ -315,7 +316,9 @@ export function createReviewCoordinator(
 					? "PR review cancelled after cleanup. No PASS retained for this run."
 					: failed
 						? "PR review gate: review failed; inspect review status and retry."
-						: (result?.message ?? "PR review completed."),
+						: cleanupSettled
+							? "PR review cleanup completed. This run remains blocked; retry review. No PASS."
+							: (result?.message ?? "PR review completed."),
 				display: true,
 				details: {
 					headSha: run.snapshot.headSha,
@@ -495,6 +498,7 @@ export function createReviewCoordinator(
 				active = run;
 				lastTerminal = null;
 				state.lastRuntimeReceipt = undefined;
+				state.lastReviewOutcome = undefined;
 				setStatus(run, `PR review: running ${headSha.slice(0, 8)}`);
 				send(
 					{
@@ -557,7 +561,12 @@ export function createReviewCoordinator(
 								return new Promise<void>(() => {});
 							});
 						}
-						await finish(run, result);
+						await finish(
+							run,
+							result,
+							false,
+							Boolean(result[PENDING_REVIEW_CLEANUP]),
+						);
 					} catch {
 						await finish(run, undefined, true);
 					} finally {
