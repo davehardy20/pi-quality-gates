@@ -153,6 +153,37 @@ describe("linter cli adapter", () => {
     ).toBe("All checks passed!");
   });
 
+  it("preserves earlier findings, later failures and later clean batch coverage", async () => {
+    const cwd = temporaryRoot("qg-partial-cli-");
+    const files = Array.from({ length: 151 }, (_, i) =>
+      join(cwd, `${String(i).padStart(3, "0")}.py`),
+    );
+    for (const file of files) writeFileSync(file, "x = 1\n");
+    const script = join(cwd, "lint.cjs");
+    writeFileSync(
+      script,
+      "const files=process.argv.slice(2);if(files.some(f=>f.endsWith('050.py')))process.exit(2);if(files.some(f=>f.endsWith('000.py'))){console.log(files[0]+':1:1 FIRST-FINDING');process.exit(1)}",
+    );
+    const result = await createCliAdapter({
+      linter: {
+        type: "cli",
+        command: process.execPath,
+        args: [script],
+        name: "fixture",
+      },
+    }).run(files, cwd);
+    expect(result.kind).toBe("findings");
+    expect(result.report).toContain("FIRST-FINDING");
+    expect(result.report).toContain("exit 2 without diagnostics");
+    expect(result.checkedFiles).toHaveLength(151);
+    expect(result.toolErrorFiles).toEqual(files.slice(50, 100));
+    expect(result.cleanFiles).toEqual([
+      ...files.slice(1, 50),
+      ...files.slice(100),
+    ]);
+    expect(result.hasToolErrors).toBe(true);
+  });
+
   it("reports a silent nonzero exit as a tool error", async () => {
     const adapter = createCliAdapter({
       linter: {

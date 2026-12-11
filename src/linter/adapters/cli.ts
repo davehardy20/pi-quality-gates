@@ -58,8 +58,11 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
         signature: result.output,
         validationScope: result.validationScope,
         projectValidations: result.projectValidations,
-        ...(result.kind === "tool-error"
-          ? { hasToolErrors: true, toolErrorFiles: filePaths }
+        checkedFiles: result.checkedFiles ?? [],
+        cleanFiles: result.cleanFiles ?? [],
+        findingFiles: result.findingFiles ?? [],
+        ...(result.hasToolErrors
+          ? { hasToolErrors: true, toolErrorFiles: result.toolErrorFiles ?? [] }
           : {}),
       };
     },
@@ -79,6 +82,11 @@ interface CliRunResult {
   output: string;
   fileCount: number;
   affectedFiles: string[];
+  checkedFiles?: string[];
+  cleanFiles?: string[];
+  findingFiles?: string[];
+  toolErrorFiles?: string[];
+  hasToolErrors?: boolean;
   validationScope?: import("../types.js").ValidationScope;
   projectValidations?: import("../types.js").ProjectValidation[];
 }
@@ -145,9 +153,6 @@ async function runCliLinter(
         signal,
         onCleanupUnconfirmed,
       );
-      if (result.kind === "tool-error") {
-        return result;
-      }
       results.push(result);
     }
   }
@@ -237,6 +242,32 @@ async function runCliCommand(
   );
   return {
     ...result,
+    checkedFiles: filePaths,
+    cleanFiles:
+      result.kind === "clean"
+        ? filePaths
+        : result.kind === "findings" &&
+            result.affectedFiles.length &&
+            result.affectedFiles.every(
+              (file) =>
+                filePaths.includes(file) ||
+                (root && isWithinDirectory(file, root)),
+            )
+          ? filePaths.filter((file) => !result.affectedFiles.includes(file))
+          : [],
+    findingFiles:
+      result.kind === "findings"
+        ? result.affectedFiles.length &&
+          result.affectedFiles.every(
+            (file) =>
+              filePaths.includes(file) ||
+              (root && isWithinDirectory(file, root)),
+          )
+          ? result.affectedFiles
+          : filePaths
+        : [],
+    hasToolErrors: result.kind === "tool-error",
+    toolErrorFiles: result.kind === "tool-error" ? filePaths : [],
     validationScope: { files: filePaths, projectRoots: root ? [root] : [] },
     projectValidations: root
       ? [{ root, key: adapterKey(linter), clean: result.kind === "clean" }]
@@ -345,6 +376,21 @@ function mergeCliRunResults(results: CliRunResult[]): CliRunResult {
   }
 
   const metadata = {
+    checkedFiles: normalizeAndSortPaths(
+      results.flatMap((r) => r.checkedFiles ?? []),
+    ),
+    cleanFiles: normalizeAndSortPaths(
+      results.flatMap((r) => r.cleanFiles ?? []),
+    ),
+    findingFiles: normalizeAndSortPaths(
+      results.flatMap((r) => r.findingFiles ?? []),
+    ),
+    hasToolErrors: results.some(
+      (r) => r.kind === "tool-error" || r.hasToolErrors,
+    ),
+    toolErrorFiles: normalizeAndSortPaths(
+      results.flatMap((r) => r.toolErrorFiles ?? []),
+    ),
     validationScope: {
       files: normalizeAndSortPaths(
         results.flatMap((r) => r.validationScope?.files ?? []),
@@ -356,20 +402,6 @@ function mergeCliRunResults(results: CliRunResult[]): CliRunResult {
     projectValidations: results.flatMap((r) => r.projectValidations ?? []),
   };
   const name = results[0].name;
-  const toolErrors = results.filter((r) => r.kind === "tool-error");
-  if (toolErrors.length > 0) {
-    return {
-      kind: "tool-error",
-      ...metadata,
-      name,
-      output: toolErrors
-        .map((r) => r.output)
-        .join("\n\n")
-        .trim(),
-      fileCount: results.reduce((sum, r) => sum + r.fileCount, 0),
-      affectedFiles: [],
-    };
-  }
 
   const output = results
     .map((r) => r.output)
@@ -377,7 +409,11 @@ function mergeCliRunResults(results: CliRunResult[]): CliRunResult {
     .join("\n\n")
     .trim();
   return {
-    kind: output ? "findings" : "clean",
+    kind: results.some((r) => r.kind === "findings")
+      ? "findings"
+      : metadata.hasToolErrors
+        ? "tool-error"
+        : "clean",
     ...metadata,
     name,
     output,
