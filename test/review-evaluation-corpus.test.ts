@@ -202,6 +202,14 @@ describe("owned evaluation fixtures", () => {
 		expect(copied.bytes).toBe(4 * Buffer.byteLength('{"version":"1.0.0"}'));
 		expect(Object.keys(copied.versions)).toHaveLength(4);
 		expect(copied.contentDigest).toMatch(/^[a-f0-9]{64}$/);
+		writeFileSync(join(trusted, "package-lock.json"), "x".repeat(1_048_577));
+		const oversized = await workspace();
+		await populateEvaluationFixture(evaluationCase("case-001"), oversized);
+		await expect(copyEvaluationToolchain(oversized, trusted)).rejects.toThrow(
+			"metadata exceeds",
+		);
+		await oversized.discard();
+		writeFileSync(join(trusted, "package-lock.json"), "trusted lock\n");
 		symlinkSync(
 			join(trusted, "package-lock.json"),
 			join(trusted, "node_modules/typescript/external"),

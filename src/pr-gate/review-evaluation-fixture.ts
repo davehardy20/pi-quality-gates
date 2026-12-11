@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import {
 	lstat,
 	mkdir,
 	mkdtemp,
+	open,
 	readdir,
-	readFile,
 	realpath,
 	rm,
 	symlink,
@@ -23,6 +24,30 @@ import {
 const execute = promisify(execFile);
 const digest = (value: string | Buffer) =>
 	createHash("sha256").update(value).digest("hex");
+async function readMetadata(file: string): Promise<Buffer> {
+	const handle = await open(
+		file,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
+	try {
+		const stat = await handle.stat();
+		if (!stat.isFile() || stat.size > 1_048_576)
+			throw new Error("Evaluation metadata exceeds its bounded scope.");
+		const buffer = Buffer.alloc(1_048_577);
+		let bytes = 0;
+		for (;;) {
+			const count = (
+				await handle.read(buffer, bytes, buffer.length - bytes, null)
+			).bytesRead;
+			bytes += count;
+			if (bytes > 1_048_576)
+				throw new Error("Evaluation metadata exceeds its bounded scope.");
+			if (!count) return buffer.subarray(0, bytes);
+		}
+	} finally {
+		await handle.close();
+	}
+}
 const OWNED = new WeakMap<
 	object,
 	{ discarded: boolean; populated: boolean; copied: boolean }
@@ -112,6 +137,7 @@ export function auditEvaluationCase(value: EvaluationCase): void {
 			if (
 				!/^(logic|consumer)\.mjs$|^test\/logic\.test\.mjs$/.test(file) ||
 				Buffer.byteLength(source) > 8192 ||
+				/^\s*import\s*["']/m.test(source) ||
 				/\b(?:process|globalThis)\b|\b(?:fetch|require|eval|Function|setTimeout|setInterval)\s*\(|\bimport\s*\(/.test(
 					source,
 				)
@@ -307,12 +333,21 @@ export async function copyEvaluationToolchain(
 						.sort()
 						.map((leaf) => `${name}/${leaf}`)
 				: [name];
+		if (
+			(name === "@biomejs" && !packages.includes("@biomejs/biome")) ||
+			packages.length > 16 ||
+			packages.some(
+				(pkg) => pkg.length > 128 || !/^[A-Za-z0-9_@/.-]+$/.test(pkg),
+			)
+		)
+			throw new Error("Evaluation toolchain metadata invalid.");
 		for (const pkg of packages) {
 			const metadata = JSON.parse(
-				await readFile(
-					join(workspace.cwd, "node_modules", pkg, "package.json"),
-					"utf8",
-				),
+				(
+					await readMetadata(
+						join(workspace.cwd, "node_modules", pkg, "package.json"),
+					)
+				).toString("utf8"),
 			);
 			if (
 				typeof metadata.version !== "string" ||
@@ -332,7 +367,7 @@ export async function copyEvaluationToolchain(
 		join(workspace.cwd, "node_modules/.bin/biome"),
 	);
 	return Object.freeze({
-		lockDigest: digest(await readFile(join(source, "package-lock.json"))),
+		lockDigest: digest(await readMetadata(join(source, "package-lock.json"))),
 		contentDigest: content.digest("hex"),
 		files,
 		bytes,
@@ -350,6 +385,6 @@ export async function assertEvaluationFixtureUnchanged(
 	)
 		throw new Error("Evaluation fixture changed.");
 	for (const [file, expected] of Object.entries(fixture.files))
-		if (digest(await readFile(join(workspace.cwd, file))) !== expected)
+		if (digest(await readMetadata(join(workspace.cwd, file))) !== expected)
 			throw new Error("Evaluation fixture changed.");
 }

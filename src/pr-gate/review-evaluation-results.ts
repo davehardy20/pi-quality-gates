@@ -79,7 +79,7 @@ function safeText(text: string): boolean {
 			const code = char.charCodeAt(0);
 			return (code < 32 && code !== 9 && code !== 10) || code === 127;
 		}) &&
-		!/[a-z][a-z0-9+.-]*:\/\/|www\.|(?:^|[^\p{L}\p{N}])(?:\/|~\/|\\\\|[A-Za-z]:[\\/])/iu.test(
+		!/[a-z][a-z0-9+.-]*:\/\/|www\.|\b[A-Za-z0-9.-]+\.[A-Za-z]{2,}\/|(?:^|[^\p{L}\p{N}])(?:\/|~\/|\\\\|[A-Za-z]:[\\/])/iu.test(
 			text,
 		) &&
 		!/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/.test(
@@ -88,6 +88,9 @@ function safeText(text: string): boolean {
 		redactSecrets(text) === text
 	);
 }
+
+export { safeText as isEvaluationTextSafe };
+
 function bounded(value: unknown, max: number): value is string {
 	return typeof value === "string" && Buffer.byteLength(value) <= max;
 }
@@ -124,7 +127,10 @@ function projectFinding(
 	let pending = false;
 	const text = (input: unknown, max: number) => {
 		if (!bounded(input, max)) throw new Error("REFUSED_OUTPUT_BUDGET");
-		if (!safeText(input)) {
+		if (
+			!safeText(input) ||
+			prefixes.some((prefix) => prefix.length > 0 && input.includes(prefix))
+		) {
 			pending = true;
 			return "[REDACTED_UNSAFE_TEXT]";
 		}

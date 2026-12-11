@@ -40,7 +40,9 @@
 		"typecheck": "tsc --noEmit",
 		"mutation": "stryker run",
 		"audit": "npm audit --audit-level=high",
-		"test:evaluation-fixtures": "npm run build && node scripts/reviewer-evaluation-run.mjs --validate"
+		"test:evaluation-fixtures": "npm run build && node scripts/reviewer-evaluation-run.mjs --validate",
+		"review:evaluation-smoke": "npm run build && node scripts/reviewer-evaluation-run.mjs --live-smoke",
+		"test:evaluation-backend": "npm run build && node --test scripts/reviewer-evaluation-backend-check.mjs"
 	},
 	"dependencies": {
 		"ignore": "^6.0.0",
