@@ -1791,8 +1791,10 @@ export function createLinterOrchestrator(
 							} finally {
 								if (activeRun === owned) activeRun = null;
 							}
-							if (generation === expected && !state.shutDown)
+							if (generation === expected && !state.shutDown) {
 								await refreshOverflow(ctx, true);
+								coverageStatus(ctx);
+							}
 						});
 					} catch {
 						if (

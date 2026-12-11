@@ -1193,6 +1193,61 @@ describe("post-turn linter state transitions", () => {
 		},
 	);
 
+	it("publishes committed manifest recovery before a lifecycle reset", async () => {
+		vi.useFakeTimers();
+		const store = queueLedger();
+		let entered!: () => void;
+		let release!: () => void;
+		const entering = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ledger: OverflowLedger = {
+			...store,
+			recover: async (...args) => {
+				const next = await store.recover(...args);
+				entered();
+				await gate;
+				return next;
+			},
+		};
+		const files = Array.from(
+			{ length: 1001 },
+			(_, i) => `/repo/committed-${i}.ts`,
+		);
+		const dir = realpathSync(
+			mkdtempSync(join(tmpdir(), "qg-committed-recovery-")),
+		);
+		queueRoots.push(dir);
+		const manifest = join(dir, "recovery.jsonl");
+		writeFileSync(
+			manifest,
+			`${files.map((file) => JSON.stringify(file)).join("\n")}\n`,
+		);
+		const f = await fixture(async (paths) => clean(paths), 0, {
+			cwd: "/repo",
+			overflowLedger: ledger,
+		});
+		await f.queue(files);
+		const recovering = f.manual(`--recover-overflow=${manifest} --no-fix`);
+		await entering;
+		const resetting = f.orchestrator.initialize(f.ctx as never);
+		release();
+		await Promise.all([recovering, resetting]);
+		expect(f.runChecks).not.toHaveBeenCalled();
+		expect(f.orchestrator.getStateSnapshot().overflow).toMatchObject({
+			remaining: 1001,
+			ready: 1001,
+		});
+		expect(f.orchestrator.getStateSnapshot().overflow?.error).toBeUndefined();
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("settles queued persistence before installing a replacement context root", async () => {
 		vi.useFakeTimers();
 		const store = queueLedger();
