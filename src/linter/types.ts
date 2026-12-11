@@ -22,6 +22,8 @@ export interface ValidationOutcome {
 	checkedFiles?: string[];
 	/** Files with affirmative successful validation. */
 	cleanFiles?: string[];
+	/** Files blocked by findings, including a batch with unlocalized diagnostics. */
+	findingFiles?: string[];
 	/** Failed tool coverage must survive composition with findings. */
 	hasToolErrors?: boolean;
 	toolErrorFiles?: string[];

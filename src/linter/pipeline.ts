@@ -124,6 +124,9 @@ export function createLinterPipeline(
 			const related = outcome.affectedFiles.filter(allowed);
 			const unknown = outcome.affectedFiles.some((file) => !allowed(file));
 			const implicated = new Set(related);
+			const findingScope = outcome.findingFiles?.length
+				? outcome.findingFiles
+				: null;
 			const errors = outcome.toolErrorFiles?.length
 				? outcome.toolErrorFiles
 				: outcome.kind === "tool-error" || outcome.hasToolErrors
@@ -131,19 +134,27 @@ export function createLinterPipeline(
 					: [];
 			for (const file of errors) blockedFiles.add(file);
 			if (outcome.kind === "findings") {
-				for (const file of implicated.size && !unknown ? implicated : paths)
+				for (const file of findingScope ??
+					(implicated.size && !unknown ? implicated : paths))
 					blockedFiles.add(file);
 			}
 			const errorSet = new Set(errors);
 			const cleanFiles =
 				(outcome.kind === "tool-error" && !outcome.toolErrorFiles?.length) ||
-				(outcome.kind === "findings" && (!implicated.size || unknown))
+				(outcome.kind === "findings" &&
+					(!implicated.size || unknown) &&
+					!findingScope)
 					? []
-					: paths.filter(
-							(file) => !implicated.has(file) && !errorSet.has(file),
+					: (outcome.cleanFiles ?? paths).filter(
+							(file) =>
+								paths.includes(file) &&
+								!implicated.has(file) &&
+								!findingScope?.includes(file) &&
+								!errorSet.has(file),
 						);
 			return {
 				...outcome,
+				checkedFiles: outcome.checkedFiles ?? paths,
 				affectedFiles: related,
 				validationScope: scope,
 				cleanFiles,
@@ -198,8 +209,7 @@ export function createLinterPipeline(
 			results,
 		});
 		const checkedFiles = normalizeAndSortPaths([
-			...Array.from(groups.values()).flat(),
-			...lspCheckedFiles,
+			...results.flatMap((result) => result.checkedFiles ?? []),
 		]);
 		const checkedSet = new Set(checkedFiles);
 		const skippedFiles = normalizeAndSortPaths(

@@ -59,10 +59,17 @@ export function createGoAdapter(
 				gofmt.run(filePaths, cwd, signal, onCleanupUnconfirmed),
 				goVet.run(filePaths, cwd, signal, onCleanupUnconfirmed),
 			]);
-			return mergeValidationOutcomes({
-				reportMode: "report-only",
-				results,
-			});
+			return {
+				...mergeValidationOutcomes({
+					reportMode: "report-only",
+					results,
+				}),
+				checkedFiles: [
+					...new Set(
+						results.flatMap((result) => result.checkedFiles ?? filePaths),
+					),
+				],
+			};
 		},
 	};
 }

@@ -51,7 +51,7 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 5. Run extension adapters sequentially with cancellation checkpoints; owned CLI process concurrency is capped globally at four.
 6. Run LSP adapter separately on all filtered files (always last).
 7. Merge all results via `mergeValidationOutcomes`.
-8. Record `checkedFiles` routed to a validator and `skippedFiles` with no validator. Each adapter outcome is annotated with per-file `cleanFiles`/`toolErrorFiles`; a file is only marked clean when **every** validator covering it succeeded, so a clean LSP result cannot override CLI findings or missing-tool coverage.
+8. Record `checkedFiles` routed to a validator and `skippedFiles` with no validator. Completed CLI batches preserve exact checked/clean/finding/error coverage even when another batch fails. Each adapter outcome is annotated with per-file `cleanFiles`/`toolErrorFiles`; a file is only marked clean when **every** validator covering it succeeded, so a clean LSP result cannot override CLI findings or missing-tool coverage.
 9. If findings: excerpt only authorized physical regular files. No-follow/nonblocking identity checks reject symlink escapes, special/oversize or changed sources. Limits: 256 KiB/file, 1 MiB total, twelve ranges, two context lines, 400 characters/line. Scratch validation remains supported; excerpts outside the context root require project scope.
 
 ### Adapter interface
@@ -243,3 +243,5 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/adapters/lsp.ts` | LSP diagnostics adapter |
 
 The runner treats Linux zombie-only groups as terminated after direct-child close. It reads at most 4 KiB per `/proc/PID/stat`, with 16,384 directory entries and a 500 ms observation budget. Live, malformed, inaccessible or over-budget observations retain ownership. A controlled subreaper regression leaves a real zombie unreaped until the runner returns, then reaps every fixture child. Pipeline and lifecycle hooks propagate cancellation to this runner.
+
+The overflow kernel (`overflow-ledger.ts`, `overflow-queue.ts`, `queue-storage.ts`) is standalone pending orchestrator integration. It persists owner/root-bound epochs with bounded storage, digest-bound streamed recovery and journaled retirement. Existing event queue behavior is unchanged by this prerequisite; do not claim overflow coverage until integration lands. Empty epochs are rejected before storage. Snapshot read/next/ids/complete failures retain the current head; callers must mark and persist unknown coverage with `markFailed` before complete original-manifest recovery.

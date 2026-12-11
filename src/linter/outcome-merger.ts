@@ -40,6 +40,16 @@ export function mergeValidationOutcomes(args: {
 			: {};
 
 	const scopeMetadata = {
+		findingFiles: normalizeAndSortPaths(
+			args.results.flatMap((r) => r.findingFiles ?? []),
+		),
+		...(args.results.every((r) => r.cleanFiles !== undefined)
+			? {
+					cleanFiles: normalizeAndSortPaths(
+						args.results.flatMap((r) => r.cleanFiles ?? []),
+					),
+				}
+			: {}),
 		validationScope: {
 			files: normalizeAndSortPaths(
 				args.results.flatMap((r) => r.validationScope?.files ?? []),
