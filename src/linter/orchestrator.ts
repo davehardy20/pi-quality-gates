@@ -1157,8 +1157,7 @@ export function createLinterOrchestrator(
 			!ready ||
 			root !== cwd() ||
 			(pendingRoot &&
-				(pendingRoot.root !== root ||
-					(!transition && pendingRoot.generation !== generation)))
+				(pendingRoot.root !== root || pendingRoot.generation !== generation))
 		) {
 			state.pendingToolFiles.delete(event.toolCallId);
 			safeNotify(

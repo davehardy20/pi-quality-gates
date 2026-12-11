@@ -640,7 +640,7 @@ describe("post-turn linter state transitions", () => {
 		expect(f.messages).toEqual([]);
 	});
 
-	it.each(["during", "before-wait", "before-resume", "branch"])(
+	it.each(["during", "before-wait", "before-resume", "branch", "branch-wait"])(
 		"preserves a write across held initialization (%s)",
 		async (phase) => {
 			const before = phase !== "during";
@@ -669,10 +669,9 @@ describe("post-turn linter state transitions", () => {
 			};
 			if (before)
 				await f.orchestrator.onToolExecutionStart(start, f.ctx as never);
-			const initializing =
-				phase === "branch"
-					? f.orchestrator.onSessionTree(f.ctx as never)
-					: f.orchestrator.initialize(f.ctx as never);
+			const initializing = phase.startsWith("branch")
+				? f.orchestrator.onSessionTree(f.ctx as never)
+				: f.orchestrator.initialize(f.ctx as never);
 			await vi.advanceTimersByTimeAsync(1500);
 			await initializing;
 			if (phase === "before-resume" || phase === "branch") {
@@ -697,7 +696,7 @@ describe("post-turn linter state transitions", () => {
 			finish(clean([a]));
 			await old;
 			await write;
-			if (phase === "branch") {
+			if (phase.startsWith("branch")) {
 				expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(0);
 				await f.orchestrator.shutdown(f.ctx as never);
 				return;
@@ -749,6 +748,10 @@ describe("post-turn linter state transitions", () => {
 			const newer = f.orchestrator.initialize(other as never);
 			await vi.advanceTimersByTimeAsync(1500);
 			await newer;
+			const preHoldEnd = f.orchestrator.onToolExecutionEnd(
+				{ toolCallId: "pre-hold" },
+				other as never,
+			);
 			const fresh = `${other.cwd}/fresh.ts`;
 			const newEdit = f.orchestrator.onToolExecutionEnd(
 				{
@@ -759,11 +762,7 @@ describe("post-turn linter state transitions", () => {
 			);
 			finish(clean([a]));
 			await old;
-			await Promise.all([oldEdit, newEdit]);
-			await f.orchestrator.onToolExecutionEnd(
-				{ toolCallId: "pre-hold" },
-				other as never,
-			);
+			await Promise.all([oldEdit, newEdit, preHoldEnd]);
 			await f.orchestrator.onTurnEnd(other as never);
 			expect(f.runChecks.mock.calls[1]?.[0]).toEqual([fresh]);
 			await f.orchestrator.shutdown(other as never);
