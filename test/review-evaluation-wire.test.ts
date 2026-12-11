@@ -152,6 +152,23 @@ describe("closed evaluation RPC metadata", () => {
 			}),
 		).toBe(true);
 	});
+	it.each(["1.3.0", "1.7.0", "1.9.0", "1.9.1"])(
+		"accepts complete evaluation evidence from admitted SDK %s",
+		(sdkVersion) => {
+			const value = frame();
+			for (const item of value.cases) item.sdk.sdkVersion = sdkVersion;
+			expect(validEvaluationOwnerFrame(value)).toBe(true);
+		},
+	);
+	it.each(["1.8.0", "1.9.2"])(
+		"rejects evaluation evidence from untested SDK %s",
+		(sdkVersion) => {
+			const value = frame();
+			value.cases[0].sdk.sdkVersion = sdkVersion;
+			expect(validEvaluationOwnerFrame(value)).toBe(false);
+		},
+	);
+
 	it("rejects raw text, secrets and paths from every metadata position", () => {
 		const first = frame().cases[0];
 		const invalid = [
