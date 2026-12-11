@@ -38,7 +38,7 @@ const metadata = JSON.parse(
 	readFileSync(join(sdkRoot, "package.json"), "utf8"),
 );
 assert.equal(metadata.name, "@earendil-works/pi-coding-agent");
-assert.ok(["1.3.0", "1.7.0", "1.9.0"].includes(metadata.version));
+assert.ok(["1.3.0", "1.7.0", "1.9.0", "1.9.1"].includes(metadata.version));
 const worker = fileURLToPath(
 	new URL("../src/pr-gate/reviewer-sdk-worker.mjs", import.meta.url),
 );
