@@ -26,6 +26,7 @@ import {
 	createValidationManifest,
 	createValidationReceiptObserver,
 } from "./required-validation.js";
+import { TERMINAL_ASSESSMENT } from "./review-observations.js";
 import {
 	createBoundedLineProcessor,
 	type ReviewerAttemptInput,
@@ -618,6 +619,7 @@ export function createSdkReviewerLauncher(
 									}),
 								}
 							: {}),
+						[TERMINAL_ASSESSMENT]: undefined,
 						report: null,
 						stderr:
 							result.stderr ||
@@ -640,6 +642,7 @@ export function createSdkReviewerLauncher(
 					completed = accepted;
 					return {
 						...result,
+						[TERMINAL_ASSESSMENT]: undefined,
 						report: null,
 						startupIdentity: identity,
 						retryableProviderFailure: accepted

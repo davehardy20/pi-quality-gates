@@ -16,6 +16,14 @@ export interface TerminalAssessment {
 	readonly text: string;
 	readonly sha256: string;
 }
+const capturedAssessments = new WeakSet<TerminalAssessment>();
+/** Exact producer provenance; structural copies cannot establish redaction. */
+export function isCapturedTerminalAssessment(
+	value: TerminalAssessment,
+): boolean {
+	return capturedAssessments.has(value);
+}
+
 export interface CapturedMaterial {
 	readonly runId: string;
 	readonly headSha: string;
@@ -81,9 +89,11 @@ export function captureTerminalAssessment(
 	Object.freeze(report.unverifiable);
 	if (report.testExecution) Object.freeze(report.testExecution);
 	Object.freeze(report);
-	return Object.freeze({
+	const candidate = Object.freeze({
 		report,
 		text: redacted,
 		sha256: createHash("sha256").update(redacted, "utf8").digest("hex"),
 	});
+	capturedAssessments.add(candidate);
+	return candidate;
 }

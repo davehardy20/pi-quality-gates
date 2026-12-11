@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -9,13 +10,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	ASSESSMENT_BYTES,
 	type CleanTerminalFacts,
 	captureTerminalAssessment,
+	isCapturedTerminalAssessment,
 } from "../src/pr-gate/review-observations.js";
-import { writeReviewerAssessment } from "../src/pr-gate/reviewer-failure-output.js";
+import {
+	ReviewerFailureOutputError,
+	writeReviewerAssessment,
+} from "../src/pr-gate/reviewer-failure-output.js";
+import { redactSecrets } from "../src/shared/report-sidecar.js";
 
 const roots: string[] = [];
 const clean: CleanTerminalFacts = {
@@ -43,6 +49,58 @@ afterEach(() => {
 });
 
 describe("supervised terminal assessment provenance and private persistence", () => {
+	it.each(["digest", "oversize", "unredacted-copy"])(
+		"refuses forged %s sink input without creating a private record",
+		async (mode) => {
+			const base = realpathSync(
+				mkdtempSync(join(tmpdir(), "qg-assessment-invalid-")),
+			);
+			roots.push(base);
+			const original = required(captureTerminalAssessment(text, clean));
+			const raw = mode === "oversize" ? "x".repeat(ASSESSMENT_BYTES + 1) : text;
+			const forged = {
+				...original,
+				text: raw,
+				sha256:
+					mode === "digest"
+						? "0".repeat(64)
+						: createHash("sha256").update(raw).digest("hex"),
+			};
+			expect(isCapturedTerminalAssessment(original)).toBe(true);
+			expect(isCapturedTerminalAssessment(forged)).toBe(false);
+			await expect(
+				writeReviewerAssessment(forged, base),
+			).rejects.toBeInstanceOf(ReviewerFailureOutputError);
+			expect(readdirSync(base)).toEqual([]);
+		},
+	);
+	it("refuses a nonprivate destination and leaves no partial directory", async () => {
+		const base = realpathSync(
+			mkdtempSync(join(tmpdir(), "qg-assessment-nonprivate-")),
+		);
+		roots.push(base);
+		chmodSync(base, 0o755);
+		await expect(
+			writeReviewerAssessment(
+				required(captureTerminalAssessment(text, clean)),
+				base,
+			),
+		).rejects.toBeInstanceOf(ReviewerFailureOutputError);
+		expect(readdirSync(base)).toEqual([]);
+	});
+	it("signals runtime overflow when redaction expands a bounded terminal above its UTF8 cap", () => {
+		const expanded = `${text}\n${"token=xxxxxxxx ".repeat(17_000)}`;
+		expect(Buffer.byteLength(expanded)).toBeLessThan(ASSESSMENT_BYTES);
+		expect(Buffer.byteLength(redactSecrets(expanded))).toBeGreaterThan(
+			ASSESSMENT_BYTES,
+		);
+		const overflow = vi.fn();
+		expect(
+			captureTerminalAssessment(expanded, clean, overflow),
+		).toBeUndefined();
+		expect(overflow).toHaveBeenCalledOnce();
+	});
+
 	it("parses exactly selected once-redacted terminal bytes and preserves ordinary evidence URLs", () => {
 		const observed = required(captureTerminalAssessment(text, clean));
 		expect(observed.report.status).toBe("PASS");

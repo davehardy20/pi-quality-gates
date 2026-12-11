@@ -1,4 +1,9 @@
 import type { OwnerReviewBrief } from "./review-brief.js";
+import {
+  captureTerminalAssessment,
+  type ReviewObservations,
+  TERMINAL_ASSESSMENT,
+} from "./review-observations.js";
 // ── Post-Turn Reviewer — Context gathering and child Pi spawn ──
 //
 // This module handles the reviewer execution pipeline:
@@ -77,7 +82,7 @@ export interface SdkObservedStartupIdentity {
   tools: string[];
 }
 
-export interface ReviewerResult extends OwnedReviewState {
+export interface ReviewerResult extends OwnedReviewState, ReviewObservations {
   /** Accepted fixed-worker observation; never inferred from diagnostic prose. */
   retryableProviderFailure?: RetryableProviderFailure;
   /** Parent-bound diagnostic observations, never an authorization source. */
@@ -883,6 +888,7 @@ export async function spawnReviewer(
       const overflowSources = new Set<string>();
       let usage = "";
       let terminalAnswer: string | undefined;
+      let terminalCount = 0;
       let assistantInProgress = false;
       let assistantFailed = false;
       let timedOut = false;
@@ -993,6 +999,7 @@ export async function spawnReviewer(
             assistantFailed = true;
           }
           if (launch?.assistantOutputOnly) {
+            if (reason === "stop") terminalCount++;
             if (reason !== "stop" && reason !== "toolUse")
               assistantFailed = true;
             terminalAnswer =
@@ -1032,21 +1039,44 @@ export async function spawnReviewer(
           assistantInProgress ||
           (launch?.assistantOutputOnly && !terminalAnswer?.trim());
         const stderrValue = stderr.value();
-        const outputOverflowed = overflowSources.size > 0;
-        const overflowNote = outputOverflowed
-          ? `[reviewer output exceeded memory limits: ${[...overflowSources].join(", ")}].`
-          : "";
+        let outputOverflowed = overflowSources.size > 0;
+
         // Preserve legacy diagnostics, but never treat SDK stderr as a report.
         const capturedOutput =
           launch?.assistantOutputOnly && !incompleteAssistant
             ? (terminalAnswer ?? "")
             : outputValue || (launch?.assistantOutputOnly ? "" : stderrValue);
+        const terminalAssessment = launch?.assistantOutputOnly
+          ? captureTerminalAssessment(
+              terminalAnswer,
+              {
+                role: "assistant",
+                stopReason: incompleteAssistant ? undefined : "stop",
+                terminalCount,
+                exitCode: code,
+                exitSignal: closedSignal ?? null,
+                terminationConfirmed: true,
+                timedOut: timedOut || deadline.remainingMs() <= 0,
+                aborted: Boolean(signal?.aborted),
+                outputOverflowed,
+                processError,
+                remainingMs: deadline.remainingMs(),
+              },
+              () => {
+                outputOverflowed = true;
+                overflowSources.add("terminal UTF-8 bytes");
+              },
+            )
+          : undefined;
+        const overflowNote = outputOverflowed
+          ? `[reviewer output exceeded memory limits: ${[...overflowSources].join(", ")}].`
+          : "";
         const rawOutput = [
           overflowNote,
           incompleteAssistant
             ? "Reviewer assistant did not complete successfully."
             : "",
-          capturedOutput,
+          terminalAssessment?.text ?? capturedOutput,
         ]
           .filter(Boolean)
           .join("\n");
@@ -1061,7 +1091,9 @@ export async function spawnReviewer(
           code !== 0 ||
           closedSignal
             ? null
-            : parseReviewReport(rawOutput);
+            : launch?.assistantOutputOnly
+              ? (terminalAssessment?.report ?? null)
+              : parseReviewReport(rawOutput);
         let sidecarPath: string | undefined;
         if (!report) {
           try {
@@ -1087,6 +1119,7 @@ export async function spawnReviewer(
 
         resolve({
           report,
+          [TERMINAL_ASSESSMENT]: terminalAssessment,
           rawOutput,
           exitCode: code ?? 1,
           timedOut,
