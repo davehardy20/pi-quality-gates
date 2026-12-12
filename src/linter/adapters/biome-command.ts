@@ -13,6 +13,7 @@ import {
 } from "node:path";
 import { minimatch } from "minimatch";
 import { satisfies, valid, validRange } from "semver";
+import { nativeExecution } from "../../shared/native-execution.js";
 import {
 	type BiomeToolchainConfig,
 	readToolchainConfig,
@@ -29,6 +30,8 @@ interface CliExecution {
 	projectRoot?: string;
 	/** Private executable environment; never accepted from model tool parameters. */
 	trustedPath?: string;
+	hostNative?: boolean;
+	hostWrapper?: string;
 }
 
 type BiomeResolution = CliExecution | { error: string };
@@ -185,9 +188,10 @@ async function hostBiome(
 				return { error: UNSUPPORTED_HOST };
 			return identifyBiome(
 				{
-					command: process.execPath,
-					args: [physical, ...args],
-					biomeBinary,
+					command: biomeBinary,
+					args,
+					hostNative: true,
+					hostWrapper: physical,
 					expectedVersion: String(manifest.version),
 					projectRoot: checkedRoot,
 				},
@@ -201,7 +205,7 @@ async function hostBiome(
 	}
 	if (!(await isNativeExecutable(physical))) return { error: UNSUPPORTED_HOST };
 	return identifyBiome(
-		{ command: physical, args, projectRoot: checkedRoot },
+		{ command: physical, args, projectRoot: checkedRoot, hostNative: true },
 		source,
 		args,
 		cwd,
@@ -357,11 +361,13 @@ async function identifyBiome(
 ): Promise<BiomeResolution> {
 	const checkedRoot = execution.projectRoot ?? (await fs.realpath(cwd));
 	const trustedPath = await trustedBiomePath(checkedRoot);
+	const probeArgs = execution.biomeBinary
+		? [execution.args[0], "--version"]
+		: ["--version"];
 	const probe = await runOwnedCommand({
-		command: execution.command,
-		args: execution.biomeBinary
-			? [execution.args[0], "--version"]
-			: ["--version"],
+		...(execution.hostNative
+			? nativeExecution(execution.command, probeArgs)
+			: { command: execution.command, args: probeArgs }),
 		cwd,
 		env: biomeEnvironment(execution.biomeBinary, trustedPath),
 		timeoutMs: Math.min(options.timeoutMs ?? 5000, 5000),
@@ -386,12 +392,19 @@ async function identifyBiome(
 				"Biome identity/version could not be verified; install the official formatter",
 		};
 	}
-	const { expectedVersion: _expected, projectRoot, ...selected } = execution;
+	const {
+		expectedVersion: _expected,
+		projectRoot,
+		hostNative,
+		hostWrapper,
+		...selected
+	} = execution;
 	const configPath = await biomeConfigPath(args, cwd);
 	const native =
 		!execution.biomeBinary && (await isNativeExecutable(execution.command));
 	return {
 		...selected,
+		...(hostNative ? nativeExecution(execution.command, execution.args) : {}),
 		trustedPath,
 		provenance: {
 			tool: "biome",
@@ -411,6 +424,7 @@ async function identifyBiome(
 					? { nativeBinary: execution.command }
 					: { wrapper: execution.command }
 				: {}),
+			...(hostWrapper ? { wrapper: hostWrapper } : {}),
 			...(config
 				? {
 						baselineVersion: config.baselineVersion,
@@ -432,17 +446,20 @@ async function isNativeExecutable(path: string): Promise<boolean> {
 	try {
 		const bytes = Buffer.alloc(4);
 		await file.read(bytes, 0, 4, 0);
+		if (process.platform === "win32")
+			return bytes.subarray(0, 2).toString() === "MZ";
+		if (process.platform === "linux")
+			return bytes.toString("hex") === "7f454c46";
 		return (
+			process.platform === "darwin" &&
 			[
-				"7f454c46",
 				"cffaedfe",
 				"cefaedfe",
 				"feedfacf",
 				"feedface",
 				"cafebabe",
 				"bebafeca",
-			].includes(bytes.toString("hex")) ||
-			bytes.subarray(0, 2).toString() === "MZ"
+			].includes(bytes.toString("hex"))
 		);
 	} finally {
 		await file.close();

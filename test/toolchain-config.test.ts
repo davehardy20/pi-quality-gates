@@ -57,6 +57,25 @@ afterEach(() => {
 });
 
 describe("owner toolchain configuration", () => {
+	it.skipIf(process.platform !== "linux")(
+		"rejects ELF-magic text through execve after it passes host format admission",
+		async () => {
+			const f = fixture();
+			const marker = join(f.root, "elf-executed");
+			writeFileSync(
+				f.command,
+				`\x7fELF\nprintf called > '${marker}'\nprintf 'Version: 2.6.10\\n'\n`,
+			);
+			expect(
+				await resolveBiomeExecution("biome", ["check"], f.root, {
+					configPath: f.configPath,
+				}),
+			).toMatchObject({
+				error: expect.stringContaining("Biome identity/version"),
+			});
+			expect(existsSync(marker)).toBe(false);
+		},
+	);
 	it.each(["path", "shared", "override"])(
 		"rejects generic wrappers before an external interpreter symlink can enter the project: %s",
 		async (source) => {
@@ -620,8 +639,8 @@ describe("owner toolchain configuration", () => {
 			configPath: f.configPath,
 		});
 		expect(result).toMatchObject({
-			command: nativeCommand,
 			provenance: {
+				executable: nativeCommand,
 				tool: "biome",
 				source: "shared",
 				version: "2.6.10",
