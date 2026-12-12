@@ -34,6 +34,8 @@ interface CliExecution {
 type BiomeResolution = CliExecution | { error: string };
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const INVALID_INSTALL = "Invalid project Biome installation";
+const UNSUPPORTED_HOST =
+	"Biome must be a native executable or verified official npm wrapper; generic script wrappers are unsupported";
 const LOADER_ENVIRONMENT_KEYS = new Set([
 	"BIOME_BINARY",
 	"NODE_OPTIONS",
@@ -174,10 +176,13 @@ async function hostBiome(
 			const bin = isRecord(manifest.bin) ? manifest.bin.biome : manifest.bin;
 			if (
 				(bin !== "bin/biome" && bin !== "./bin/biome") ||
+				physical !== join(packageRoot, "bin", "biome") ||
 				!valid(String(manifest.version))
 			)
 				return { error: "Invalid configured Biome package installation" };
 			const biomeBinary = await nativeBinaryFor(physical, scope, manifest);
+			if (!(await isNativeExecutable(biomeBinary)))
+				return { error: UNSUPPORTED_HOST };
 			return identifyBiome(
 				{
 					command: process.execPath,
@@ -194,6 +199,7 @@ async function hostBiome(
 			);
 		}
 	}
+	if (!(await isNativeExecutable(physical))) return { error: UNSUPPORTED_HOST };
 	return identifyBiome(
 		{ command: physical, args, projectRoot: checkedRoot },
 		source,

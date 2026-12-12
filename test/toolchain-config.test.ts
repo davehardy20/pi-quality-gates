@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	biomeEnvironment,
 	__test__ as biomeTest,
 	resolveBiomeExecution,
 } from "../src/linter/adapters/biome-command.js";
@@ -25,6 +26,12 @@ import {
 } from "../src/shared/toolchain-config.js";
 
 const roots: string[] = [];
+const nativeCommand = realpathSync(
+	new URL(
+		`../node_modules/${biomeTest.nativePackageName()}/${process.platform === "win32" ? "biome.exe" : "biome"}`,
+		import.meta.url,
+	),
+);
 function fixture() {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-toolchain-")));
 	roots.push(root);
@@ -51,6 +58,62 @@ afterEach(() => {
 
 describe("owner toolchain configuration", () => {
 	it.each(["path", "shared", "override"])(
+		"rejects generic wrappers before an external interpreter symlink can enter the project: %s",
+		async (source) => {
+			const f = fixture();
+			const outside = fixture();
+			const marker = join(f.root, "interpreter-executed");
+			const interpreter = join(f.root, "bash");
+			writeFileSync(
+				interpreter,
+				`#!/bin/sh\nprintf called > '${marker}'\nprintf 'Version: 2.6.10\\n'\n`,
+			);
+			chmodSync(interpreter, 0o755);
+			const hostBin = join(outside.root, "bin");
+			mkdirSync(hostBin);
+			symlinkSync(interpreter, join(hostBin, "bash"));
+			const wrapper = join(hostBin, "biome");
+			writeFileSync(
+				wrapper,
+				"#!/usr/bin/env bash\nprintf 'Version: 2.6.10\\n'\n",
+			);
+			chmodSync(wrapper, 0o755);
+			expect(await biomeTest.admitHostPath(hostBin, f.root)).toBe(true);
+			expect(await biomeTest.admitHostPath(join(hostBin, "bash"), f.root)).toBe(
+				false,
+			);
+			const configPath =
+				source === "path" ? join(f.root, "absent.json") : f.configPath;
+			if (source !== "path")
+				writeFileSync(
+					configPath,
+					JSON.stringify({
+						schemaVersion: 1,
+						biome: {
+							sharedCommand: wrapper,
+							baselineVersion: "2.6.10",
+							...(source === "override" ? { overrideCommand: wrapper } : {}),
+						},
+					}),
+				);
+			const previous = process.env.PATH;
+			try {
+				process.env.PATH = hostBin;
+				const result = await resolveBiomeExecution("biome", ["check"], f.root, {
+					configPath,
+				});
+				expect(result).toMatchObject({
+					error: expect.stringContaining(
+						"generic script wrappers are unsupported",
+					),
+				});
+				expect(existsSync(marker)).toBe(false);
+			} finally {
+				process.env.PATH = previous;
+			}
+		},
+	);
+	it.each(["path", "shared", "override"])(
 		"rejects raw symlink-plus-parent PATH traversal during probe and check: %s",
 		async (source) => {
 			const f = fixture();
@@ -70,6 +133,7 @@ describe("owner toolchain configuration", () => {
 			symlinkSync(cwd, join(outside.root, "route"), "dir");
 			const rawPath = `${outside.root}/route/../bin`;
 			expect(realpathSync.native(rawPath)).toBe(projectBin);
+			expect(await biomeTest.admitHostPath(rawPath, f.root)).toBe(false);
 			const hostBin = join(outside.root, "host");
 			mkdirSync(hostBin);
 			const wrapper = join(hostBin, "biome");
@@ -109,11 +173,11 @@ describe("owner toolchain configuration", () => {
 					configPath,
 				);
 				expect(existsSync(marker)).toBe(false);
-				expect(result.kind).toBe("clean");
-				expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
-					"--version",
-					"check",
-				]);
+				expect(result.kind).toBe("tool-error");
+				expect(result.output).toContain(
+					"generic script wrappers are unsupported",
+				);
+				expect(existsSync(observed)).toBe(false);
 			} finally {
 				process.env.PATH = previous;
 			}
@@ -161,11 +225,13 @@ describe("owner toolchain configuration", () => {
 				f.configPath,
 			);
 			expect(existsSync(marker)).toBe(false);
-			expect(result.kind).toBe("clean");
-			expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
-				"--version",
-				"check",
-			]);
+			expect(result.kind).toBe("tool-error");
+			expect(result.output).toContain(
+				"generic script wrappers are unsupported",
+			);
+			expect(existsSync(observed)).toBe(false);
+			for (const key of Object.keys(values))
+				expect(biomeEnvironment()).not.toHaveProperty(key);
 		} finally {
 			for (const [key, value] of Object.entries(previous)) {
 				if (value === undefined) delete process.env[key];
@@ -209,11 +275,14 @@ describe("owner toolchain configuration", () => {
 				f.configPath,
 			);
 			expect(existsSync(marker)).toBe(false);
-			expect(result.kind).toBe("clean");
-			expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
-				"--version",
-				"check",
-			]);
+			expect(result.kind).toBe("tool-error");
+			expect(result.output).toContain(
+				"generic script wrappers are unsupported",
+			);
+			expect(existsSync(observed)).toBe(false);
+			expect(biomeEnvironment()).toHaveProperty("BIOME_LOG_LEVEL", "info");
+			for (const key of keys.filter((key) => key !== "BIOME_LOG_LEVEL"))
+				expect(biomeEnvironment()).not.toHaveProperty(key);
 		} finally {
 			for (const [index, key] of keys.entries()) {
 				if (previous[index] === undefined) delete process.env[key];
@@ -276,11 +345,11 @@ describe("owner toolchain configuration", () => {
 					configPath,
 				);
 				expect(existsSync(marker)).toBe(false);
-				expect(result.kind).toBe("clean");
-				expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
-					`probe:${process.execPath}`,
-					`check:${process.execPath}`,
-				]);
+				expect(result.kind).toBe("tool-error");
+				expect(result.output).toContain(
+					"generic script wrappers are unsupported",
+				);
+				expect(existsSync(observed)).toBe(false);
 			} finally {
 				process.env.PATH = previous;
 			}
@@ -540,11 +609,18 @@ describe("owner toolchain configuration", () => {
 	});
 	it("selects the shared tool for an undeclared project and records actual version", async () => {
 		const f = fixture();
+		writeFileSync(
+			f.configPath,
+			JSON.stringify({
+				...f.config,
+				biome: { ...f.config.biome, sharedCommand: nativeCommand },
+			}),
+		);
 		const result = await resolveBiomeExecution("biome", ["check"], f.root, {
 			configPath: f.configPath,
 		});
 		expect(result).toMatchObject({
-			command: f.command,
+			command: nativeCommand,
 			provenance: {
 				tool: "biome",
 				source: "shared",
@@ -554,6 +630,56 @@ describe("owner toolchain configuration", () => {
 			},
 		});
 	});
+	it.each(["path", "shared", "override"])(
+		"runs native host probes and checks successfully: %s",
+		async (source) => {
+			const f = fixture();
+			const outside = fixture();
+			const hostBin = join(outside.root, "bin");
+			mkdirSync(hostBin);
+			symlinkSync(nativeCommand, join(hostBin, "biome"));
+			const file = join(f.root, "index.json");
+			writeFileSync(file, "{}\n");
+			const configPath =
+				source === "path" ? join(f.root, "absent.json") : f.configPath;
+			if (source !== "path")
+				writeFileSync(
+					configPath,
+					JSON.stringify({
+						schemaVersion: 1,
+						biome: {
+							sharedCommand: nativeCommand,
+							baselineVersion: "2.6.10",
+							...(source === "override"
+								? { overrideCommand: nativeCommand }
+								: {}),
+						},
+					}),
+				);
+			const previous = process.env.PATH;
+			try {
+				process.env.PATH = hostBin;
+				const result = await cliTest.executeCliCommand(
+					[file],
+					{ type: "cli", command: "biome", args: ["check"], name: "Biome" },
+					5000,
+					f.root,
+					false,
+					undefined,
+					undefined,
+					configPath,
+				);
+				expect(result.kind).toBe("clean");
+				expect(result.toolExecutions?.[0]).toMatchObject({
+					source,
+					version: "2.6.10",
+					nativeBinary: nativeCommand,
+				});
+			} finally {
+				process.env.PATH = previous;
+			}
+		},
+	);
 	it("rejects the unrelated npm program instead of treating its version as Biome", async () => {
 		const f = fixture();
 		writeFileSync(f.command, `#!${process.execPath}\nconsole.log('0.3.3');\n`);
@@ -562,7 +688,7 @@ describe("owner toolchain configuration", () => {
 				configPath: f.configPath,
 			}),
 		).toMatchObject({
-			error: expect.stringContaining("Biome identity/version"),
+			error: expect.stringContaining("generic script wrappers are unsupported"),
 		});
 	});
 	it("does not fall through a malformed config or missing configured tool", async () => {
@@ -581,6 +707,23 @@ describe("owner toolchain configuration", () => {
 			}),
 		).toMatchObject({ error: expect.stringContaining("configured Biome") });
 	});
+	it("rejects a native executable whose version output is not Biome", async () => {
+		const f = fixture();
+		writeFileSync(
+			f.configPath,
+			JSON.stringify({
+				...f.config,
+				biome: { ...f.config.biome, sharedCommand: process.execPath },
+			}),
+		);
+		expect(
+			await resolveBiomeExecution("biome", [], f.root, {
+				configPath: f.configPath,
+			}),
+		).toMatchObject({
+			error: expect.stringContaining("Biome identity/version"),
+		});
+	});
 	it("owner override wins over a broken declared project installation", async () => {
 		const f = fixture();
 		writeFileSync(
@@ -591,7 +734,7 @@ describe("owner toolchain configuration", () => {
 			f.configPath,
 			JSON.stringify({
 				...f.config,
-				biome: { ...f.config.biome, overrideCommand: f.command },
+				biome: { ...f.config.biome, overrideCommand: nativeCommand },
 			}),
 		);
 		expect(

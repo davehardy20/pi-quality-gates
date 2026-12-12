@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
+	constants,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -23,6 +25,12 @@ import { createCliAdapter } from "../src/linter/adapters/cli.js";
 import type { CliLinterDefinition } from "../src/linter/types.js";
 
 const roots: string[] = [];
+const nativeCommand = realpathSync(
+	new URL(
+		`../node_modules/${__test__.nativePackageName()}/${process.platform === "win32" ? "biome.exe" : "biome"}`,
+		import.meta.url,
+	),
+);
 const biome: CliLinterDefinition = {
 	type: "cli",
 	command: "biome",
@@ -322,7 +330,7 @@ describe("project Biome selection", () => {
 		put(join(target.root, "package.json"), '{"name":"no-biome"}');
 		const args = ["check", target.file];
 		const host = join(tempRoot(), "biome");
-		put(host, `#!${process.execPath}\nconsole.log('Version: 2.6.10');\n`);
+		copyFileSync(nativeCommand, host, constants.COPYFILE_FICLONE);
 		chmodSync(host, 0o755);
 		const before = process.env.PATH;
 		try {
@@ -336,7 +344,7 @@ describe("project Biome selection", () => {
 					source: "path",
 					tool: "biome",
 					version: "2.6.10",
-					wrapper: host,
+					nativeBinary: host,
 				},
 			});
 		} finally {
@@ -348,6 +356,11 @@ describe("project Biome selection", () => {
 		const target = project(tempRoot(), "undeclared");
 		put(join(target.root, "package.json"), "{}");
 		const global = project(tempRoot(), "global", "2.6.10");
+		copyFileSync(
+			nativeCommand,
+			global.nativeBinary,
+			constants.COPYFILE_FICLONE,
+		);
 		chmodSync(global.runner, 0o755);
 		const bin = join(tempRoot(), "global-bin");
 		mkdirSync(bin);
@@ -371,6 +384,61 @@ describe("project Biome selection", () => {
 		} finally {
 			process.env.PATH = before;
 		}
+	});
+
+	it("rejects a host package with a script masquerading as its native dependency before running its wrapper", async () => {
+		const target = project(tempRoot(), "undeclared");
+		put(join(target.root, "package.json"), "{}");
+		const global = project(tempRoot(), "global", "2.6.10");
+		const marker = join(target.root, "host-wrapper-executed");
+		chmodSync(global.runner, 0o755);
+		put(
+			global.runner,
+			`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); console.log('Version: 2.6.10');`,
+		);
+		const configPath = join(target.root, "toolchain.json");
+		put(
+			configPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				biome: { sharedCommand: global.runner, baselineVersion: "2.6.10" },
+			}),
+		);
+		expect(
+			await resolveBiomeExecution("biome", [], target.root, { configPath }),
+		).toMatchObject({
+			error: expect.stringContaining("generic script wrappers are unsupported"),
+		});
+		expect(existsSync(marker)).toBe(false);
+	});
+	it("does not treat an arbitrary script beside the official host entrypoint as that entrypoint", async () => {
+		const target = project(tempRoot(), "undeclared");
+		put(join(target.root, "package.json"), "{}");
+		const global = project(tempRoot(), "global", "2.6.10");
+		copyFileSync(
+			nativeCommand,
+			global.nativeBinary,
+			constants.COPYFILE_FICLONE,
+		);
+		const marker = join(target.root, "other-entry-executed");
+		const other = join(global.packageRoot, "bin", "other");
+		put(
+			other,
+			`require('node:fs').writeFileSync(${JSON.stringify(marker)},'executed');console.log('Version: 2.6.10');`,
+		);
+		chmodSync(other, 0o755);
+		const configPath = join(target.root, "toolchain.json");
+		put(
+			configPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				biome: { sharedCommand: other, baselineVersion: "2.6.10" },
+			}),
+		);
+		expect(
+			await resolveBiomeExecution("biome", [], target.root, { configPath }),
+		).toMatchObject({ error: "Invalid configured Biome package installation" });
+		expect(existsSync(marker)).toBe(false);
 	});
 
 	it("rejects an installed version that disagrees with an exact pin", async () => {
