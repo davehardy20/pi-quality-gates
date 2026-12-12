@@ -1,5 +1,20 @@
 export type ValidationKind = "clean" | "findings" | "tool-error";
 
+/** Observed execution identity; absent fields mean the layer is unknown. */
+export interface ToolExecutionProvenance {
+	tool: "biome";
+	source: "override" | "project" | "shared" | "path";
+	executable: string;
+	wrapper?: string;
+	interpreter?: string;
+	nativeBinary?: string;
+	version: string;
+	projectRoot: string;
+	configPath?: string;
+	baselineVersion?: string;
+	baselineDrift?: boolean;
+}
+
 export interface ProjectValidation {
 	root: string;
 	key: string;
@@ -27,6 +42,7 @@ export interface ValidationOutcome {
 	/** Failed tool coverage must survive composition with findings. */
 	hasToolErrors?: boolean;
 	toolErrorFiles?: string[];
+	toolExecutions?: ToolExecutionProvenance[];
 }
 
 export type ReportMode = "report-only" | "auto-follow-up";

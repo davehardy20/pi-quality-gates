@@ -1,0 +1,155 @@
+[
+	{
+		"name": "shared baseline",
+		"valid": true,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/opt/homebrew/opt/biome/bin/biome",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "explicit owner override",
+		"valid": true,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/usr/local/opt/biome/bin/biome",
+				"baselineVersion": "2.6.10",
+				"overrideCommand": "/owner/tool with spaces"
+			}
+		}
+	},
+	{
+		"name": "wrong schema",
+		"valid": false,
+		"value": {
+			"schemaVersion": 2,
+			"biome": {
+				"sharedCommand": "/tool",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "unknown top key",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"extra": true,
+			"biome": {
+				"sharedCommand": "/tool",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "missing biome",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1
+		}
+	},
+	{
+		"name": "relative shared",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "biome",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "relative override",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool",
+				"overrideCommand": "biome",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "newline path",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool\n--write",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "NUL path",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool\u0000",
+				"baselineVersion": "2.6.10"
+			}
+		}
+	},
+	{
+		"name": "latest baseline",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool",
+				"baselineVersion": "latest"
+			}
+		}
+	},
+	{
+		"name": "range baseline",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool",
+				"baselineVersion": "^2.6.10"
+			}
+		}
+	},
+	{
+		"name": "unknown tool args",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool",
+				"baselineVersion": "2.6.10",
+				"args": ["--write"]
+			}
+		}
+	},
+	{
+		"name": "array instead of config",
+		"valid": false,
+		"value": []
+	},
+	{
+		"name": "baseline over64 chars",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"biome": {
+				"sharedCommand": "/tool",
+				"baselineVersion": "11111111111111111111111111111111111111111111111111111111111111111111111111111111.0.0"
+			}
+		}
+	},
+	{
+		"name": "literal null",
+		"valid": false,
+		"value": null
+	}
+]

@@ -40,6 +40,13 @@ export function mergeValidationOutcomes(args: {
 			: {};
 
 	const scopeMetadata = {
+		toolExecutions: Array.from(
+			new Map(
+				args.results
+					.flatMap((result) => result.toolExecutions ?? [])
+					.map((tool) => [JSON.stringify(tool), tool]),
+			).values(),
+		),
 		findingFiles: normalizeAndSortPaths(
 			args.results.flatMap((r) => r.findingFiles ?? []),
 		),

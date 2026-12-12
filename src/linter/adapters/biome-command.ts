@@ -1,20 +1,479 @@
-import { constants, promises as fs } from "node:fs";
+import { type BigIntStats, constants, promises as fs } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import {
+	basename,
+	delimiter,
+	dirname,
+	isAbsolute,
+	join,
+	parse,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { minimatch } from "minimatch";
+import { satisfies, valid, validRange } from "semver";
+import {
+	type BiomeToolchainConfig,
+	readToolchainConfig,
+} from "../../shared/toolchain-config.js";
+import { type CleanupNotice, runOwnedCommand } from "../owned-command.js";
+import type { ToolExecutionProvenance } from "../types.js";
 
 interface CliExecution {
 	command: string;
 	args: string[];
 	biomeBinary?: string;
+	provenance?: ToolExecutionProvenance;
+	expectedVersion?: string;
+	projectRoot?: string;
+	/** Private executable environment; never accepted from model tool parameters. */
+	trustedPath?: string;
 }
 
 type BiomeResolution = CliExecution | { error: string };
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const INVALID_INSTALL = "Invalid project Biome installation";
+const UNSUPPORTED_HOST =
+	"Biome must be a native executable or verified official npm wrapper; generic script wrappers are unsupported";
+const LOADER_ENVIRONMENT_KEYS = new Set([
+	"BIOME_BINARY",
+	"NODE_OPTIONS",
+	"NODE_PATH",
+	"BASH_ENV",
+	"SHELLOPTS",
+	"BASHOPTS",
+	"PS4",
+	"ENV",
+	"ZDOTDIR",
+	"PYTHONPATH",
+	"PYTHONHOME",
+	"PYTHONSTARTUP",
+	"PYTHONUSERBASE",
+	"RUBYOPT",
+	"RUBYLIB",
+	"PERL5OPT",
+	"PERL5LIB",
+	"PERLLIB",
+	"GCONV_PATH",
+]);
+
+export interface BiomeResolverOptions {
+	/** Owner factory/test injection only; not exposed in tool parameters. */
+	configPath?: string;
+	signal?: AbortSignal;
+	timeoutMs?: number;
+	onCleanupUnconfirmed?: CleanupNotice;
+}
+
+/** Only the default bare command opts into owner/project tool selection. */
+export async function resolveBiomeExecution(
+	command: string,
+	args: string[],
+	cwd: string,
+	options: BiomeResolverOptions = {},
+): Promise<BiomeResolution> {
+	if (command !== "biome") return { command, args };
+	let config: BiomeToolchainConfig | undefined;
+	try {
+		config = await readToolchainConfig(options.configPath);
+	} catch {
+		return {
+			error:
+				"Invalid global toolchain configuration; correct ~/.pi/toolchain.json",
+		};
+	}
+	try {
+		if (config?.overrideCommand)
+			return await hostBiome(
+				config.overrideCommand,
+				"override",
+				args,
+				cwd,
+				config,
+				options,
+			);
+		const project = await resolveProjectBiome(command, args, cwd);
+		if ("error" in project) return project;
+		if (project.biomeBinary)
+			return await identifyBiome(
+				project,
+				"project",
+				args,
+				cwd,
+				config,
+				options,
+			);
+		return await hostBiome(
+			config?.sharedCommand,
+			config ? "shared" : "path",
+			args,
+			cwd,
+			config,
+			options,
+			project.projectRoot,
+		);
+	} catch {
+		return {
+			error:
+				"Unable to resolve configured Biome; check toolchain paths and executable permissions",
+		};
+	}
+}
+
+async function hostBiome(
+	configured: string | undefined,
+	source: "shared" | "override" | "path",
+	args: string[],
+	cwd: string,
+	config: BiomeToolchainConfig | undefined,
+	options: BiomeResolverOptions,
+	projectRoot?: string,
+): Promise<BiomeResolution> {
+	const checkedRoot =
+		projectRoot ??
+		(await projectDirectories(await fs.realpath(cwd))).at(-1) ??
+		(await fs.realpath(cwd));
+	let selected = configured;
+	if (!selected) {
+		for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+			if (!directory || !isAbsolute(directory)) continue;
+			// Preserve raw symlink/.. semantics until provenance has been checked.
+			const candidate = `${directory}${sep}${process.platform === "win32" ? "biome.exe" : "biome"}`;
+			try {
+				await fs.access(candidate, constants.X_OK);
+				if (!(await admitHostPath(candidate, checkedRoot))) continue;
+				selected = candidate;
+				break;
+			} catch {
+				/* next PATH entry */
+			}
+		}
+	}
+	if (!selected)
+		return {
+			error:
+				"Biome is unavailable; install the formatter or configure ~/.pi/toolchain.json",
+		};
+	const physical = await fs.realpath(selected);
+	if (!(await fs.stat(physical)).isFile())
+		throw new Error("not a regular executable");
+	await fs.access(physical, constants.X_OK);
+	// Official npm/Bun launchers are interpreted by this process's Node, with
+	// their verified native dependency selected explicitly rather than via env.
+	const packageRoot = dirname(dirname(physical));
+	if (
+		basename(dirname(physical)) === "bin" &&
+		basename(packageRoot) === "biome" &&
+		basename(dirname(packageRoot)) === "@biomejs"
+	) {
+		const scope = dirname(dirname(packageRoot));
+		const manifest = await readManifest(
+			join(packageRoot, "package.json"),
+			packageRoot,
+		);
+		if (manifest?.name === "@biomejs/biome") {
+			const bin = isRecord(manifest.bin) ? manifest.bin.biome : manifest.bin;
+			if (
+				(bin !== "bin/biome" && bin !== "./bin/biome") ||
+				physical !== join(packageRoot, "bin", "biome") ||
+				!valid(String(manifest.version))
+			)
+				return { error: "Invalid configured Biome package installation" };
+			const biomeBinary = await nativeBinaryFor(physical, scope, manifest);
+			if (!(await isNativeExecutable(biomeBinary)))
+				return { error: UNSUPPORTED_HOST };
+			return identifyBiome(
+				{
+					command: process.execPath,
+					args: [physical, ...args],
+					biomeBinary,
+					expectedVersion: String(manifest.version),
+					projectRoot: checkedRoot,
+				},
+				source,
+				args,
+				cwd,
+				config,
+				options,
+			);
+		}
+	}
+	if (!(await isNativeExecutable(physical))) return { error: UNSUPPORTED_HOST };
+	return identifyBiome(
+		{ command: physical, args, projectRoot: checkedRoot },
+		source,
+		args,
+		cwd,
+		config,
+		options,
+	);
+}
+
+/**
+ * Package-local adaptation of safe-tools' bounded executable provenance walk.
+ * Every link/component is admitted before following it, including raw '..'.
+ */
+interface HostPathFileSystem {
+	stat(path: string): Promise<BigIntStats>;
+	lstat(path: string): Promise<BigIntStats>;
+	readlink(path: string): Promise<string>;
+}
+const HOST_PATH_FILE_SYSTEM: HostPathFileSystem = {
+	stat: (path) => fs.stat(path, { bigint: true }),
+	lstat: (path) => fs.lstat(path, { bigint: true }),
+	readlink: (path) => fs.readlink(path),
+};
+async function admitHostPath(
+	candidate: string,
+	projectRoot: string,
+	fileSystem: HostPathFileSystem = HOST_PATH_FILE_SYSTEM,
+): Promise<boolean> {
+	const separators = process.platform === "win32" ? /[\\/]/ : /\//;
+	if (!isAbsolute(candidate)) return false;
+	// The kernel follows preceding links before '..'; resolve() would erase them.
+	const logical = candidate;
+	const forbidden = (target: string) =>
+		target === projectRoot ||
+		contains(projectRoot, target) ||
+		target
+			.split(separators)
+			.some(
+				(part, index, parts) =>
+					part.toLowerCase() === "node_modules" &&
+					parts[index + 1]?.toLowerCase() === ".bin",
+			);
+	if (forbidden(logical)) return false;
+	let resolved = parse(logical).root;
+	let remaining = logical.slice(resolved.length).split(separators);
+	let components = 0;
+	let symlinks = 0;
+	const directoryIdentity = (stats: BigIntStats) =>
+		stats.isDirectory() &&
+		typeof stats.dev === "bigint" &&
+		stats.dev >= 0n &&
+		typeof stats.ino === "bigint" &&
+		stats.ino !== 0n;
+	try {
+		const workspace = await fileSystem.stat(projectRoot);
+		if (!directoryIdentity(workspace)) return false;
+		const controlledDirectory = async (
+			directory: string,
+			stats?: BigIntStats,
+		) => {
+			const observed = stats ?? (await fileSystem.stat(directory));
+			return (
+				!directoryIdentity(observed) ||
+				(observed.dev === workspace.dev && observed.ino === workspace.ino)
+			);
+		};
+		if (forbidden(resolved) || (await controlledDirectory(resolved)))
+			return false;
+		while (remaining.length) {
+			if (++components > 256) return false;
+			const component = remaining.shift();
+			if (!component || component === ".") continue;
+			if (component === "..") {
+				resolved = dirname(resolved);
+				if (forbidden(resolved) || (await controlledDirectory(resolved)))
+					return false;
+				continue;
+			}
+			const next = join(resolved, component);
+			if (forbidden(next)) return false;
+			const stats = await fileSystem.lstat(next);
+			if (stats.isSymbolicLink()) {
+				if (++symlinks > 40) return false;
+				const target = await fileSystem.readlink(next);
+				const absolute = isAbsolute(target);
+				if (absolute) {
+					resolved = parse(target).root;
+					if (forbidden(resolved) || (await controlledDirectory(resolved)))
+						return false;
+				}
+				// Do not normalize '..' before preceding symbolic links resolve.
+				remaining = [
+					...target.slice(absolute ? resolved.length : 0).split(separators),
+					...remaining,
+				];
+			} else {
+				if (stats.isDirectory()) {
+					if (await controlledDirectory(next, stats)) return false;
+				} else if (remaining.length) return false;
+				resolved = next;
+			}
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** The same sanitized environment is used for identity probing and checks. */
+export function biomeEnvironment(
+	biomeBinary?: string,
+	trustedPath?: string,
+): NodeJS.ProcessEnv {
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => {
+			const name = key.toUpperCase();
+			return (
+				!LOADER_ENVIRONMENT_KEYS.has(name) &&
+				!["LD_", "DYLD_", "BASH_FUNC_"].some((prefix) =>
+					name.startsWith(prefix),
+				)
+			);
+		}),
+	);
+	if (biomeBinary) env.BIOME_BINARY = biomeBinary;
+	if (trustedPath !== undefined) {
+		for (const key of Object.keys(env))
+			if (key.toUpperCase() === "PATH") delete env[key];
+		env.PATH = trustedPath;
+	}
+	return env;
+}
+
+async function trustedBiomePath(projectRoot: string): Promise<string> {
+	const directories = new Set([dirname(process.execPath)]);
+	for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+		if (
+			directory &&
+			isAbsolute(directory) &&
+			(await admitHostPath(directory, projectRoot))
+		)
+			directories.add(directory);
+	}
+	return [...directories].join(delimiter);
+}
+
+async function identifyBiome(
+	execution: CliExecution,
+	source: ToolExecutionProvenance["source"],
+	args: string[],
+	cwd: string,
+	config: BiomeToolchainConfig | undefined,
+	options: BiomeResolverOptions,
+): Promise<BiomeResolution> {
+	const checkedRoot = execution.projectRoot ?? (await fs.realpath(cwd));
+	const trustedPath = await trustedBiomePath(checkedRoot);
+	const probe = await runOwnedCommand({
+		command: execution.command,
+		args: execution.biomeBinary
+			? [execution.args[0], "--version"]
+			: ["--version"],
+		cwd,
+		env: biomeEnvironment(execution.biomeBinary, trustedPath),
+		timeoutMs: Math.min(options.timeoutMs ?? 5000, 5000),
+		signal: options.signal,
+		onCleanupUnconfirmed: options.onCleanupUnconfirmed,
+	});
+	const match = /^Version: (\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)$/.exec(
+		probe.output.trim(),
+	);
+	if (probe.exitCode === null)
+		return {
+			error: `Biome identity/version check ${probe.output.includes("timed out") ? "timed out" : "failed or was cancelled"}`,
+		};
+	if (
+		probe.exitCode !== 0 ||
+		!match ||
+		!valid(match[1]) ||
+		(execution.expectedVersion && execution.expectedVersion !== match[1])
+	) {
+		return {
+			error:
+				"Biome identity/version could not be verified; install the official formatter",
+		};
+	}
+	const { expectedVersion: _expected, projectRoot, ...selected } = execution;
+	const configPath = await biomeConfigPath(args, cwd);
+	const native =
+		!execution.biomeBinary && (await isNativeExecutable(execution.command));
+	return {
+		...selected,
+		trustedPath,
+		provenance: {
+			tool: "biome",
+			source,
+			executable: execution.command,
+			version: match[1],
+			projectRoot: projectRoot ?? (await fs.realpath(cwd)),
+			...(execution.biomeBinary
+				? {
+						wrapper: execution.args[0],
+						interpreter: process.execPath,
+						nativeBinary: execution.biomeBinary,
+					}
+				: {}),
+			...(!execution.biomeBinary
+				? native
+					? { nativeBinary: execution.command }
+					: { wrapper: execution.command }
+				: {}),
+			...(config
+				? {
+						baselineVersion: config.baselineVersion,
+						baselineDrift: config.baselineVersion !== match[1],
+					}
+				: {}),
+			...(configPath ? { configPath } : {}),
+		},
+	};
+}
+
+async function isNativeExecutable(path: string): Promise<boolean> {
+	const file = await fs.open(
+		path,
+		constants.O_RDONLY |
+			(constants.O_NONBLOCK ?? 0) |
+			(constants.O_NOFOLLOW ?? 0),
+	);
+	try {
+		const bytes = Buffer.alloc(4);
+		await file.read(bytes, 0, 4, 0);
+		return (
+			[
+				"7f454c46",
+				"cffaedfe",
+				"cefaedfe",
+				"feedfacf",
+				"feedface",
+				"cafebabe",
+				"bebafeca",
+			].includes(bytes.toString("hex")) ||
+			bytes.subarray(0, 2).toString() === "MZ"
+		);
+	} finally {
+		await file.close();
+	}
+}
+
+async function biomeConfigPath(
+	args: string[],
+	cwd: string,
+): Promise<string | undefined> {
+	const inline = args.find((arg) => arg.startsWith("--config-path="));
+	const index = args.indexOf("--config-path");
+	const explicit =
+		inline?.slice("--config-path=".length) ??
+		(index >= 0 ? args[index + 1] : undefined);
+	if (explicit) return resolve(cwd, explicit);
+	for (let directory = cwd; ; directory = dirname(directory)) {
+		for (const name of ["biome.json", "biome.jsonc"]) {
+			const candidate = join(directory, name);
+			if (await exists(candidate)) return candidate;
+		}
+		if (
+			(await exists(join(directory, ".git"))) ||
+			dirname(directory) === directory
+		)
+			return undefined;
+	}
+}
 
 /** Only the default bare command opts into project dependency resolution. */
-export async function resolveBiomeExecution(
+async function resolveProjectBiome(
 	command: string,
 	args: string[],
 	cwd: string,
@@ -49,7 +508,7 @@ export async function resolveBiomeExecution(
 			}
 			if (spec !== undefined) break;
 		}
-		if (spec === undefined) return original;
+		if (spec === undefined) return { ...original, projectRoot: scope };
 
 		for (const directory of directories) {
 			const candidate = join(directory, "node_modules", "@biomejs", "biome");
@@ -67,8 +526,9 @@ export async function resolveBiomeExecution(
 				!manifest.version ||
 				manifest.version.length > 128 ||
 				(bin !== "bin/biome" && bin !== "./bin/biome") ||
-				(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(spec) &&
-					manifest.version !== spec)
+				!validRange(spec) ||
+				!valid(manifest.version) ||
+				!satisfies(manifest.version, spec)
 			) {
 				return { error: INVALID_INSTALL };
 			}
@@ -79,7 +539,13 @@ export async function resolveBiomeExecution(
 			// Run the known package entrypoint with this process's Node, not a
 			// caller-controlled .bin shim or shell/cmd wrapper (also works on Windows).
 			const biomeBinary = await nativeBinaryFor(entry, scope, manifest);
-			return { command: process.execPath, args: [entry, ...args], biomeBinary };
+			return {
+				command: process.execPath,
+				args: [entry, ...args],
+				biomeBinary,
+				expectedVersion: manifest.version,
+				projectRoot: scope,
+			};
 		}
 		return {
 			error: "Project Biome is unavailable; install its pinned dependency",
@@ -287,6 +753,7 @@ function nativePackageName(
 }
 
 export const __test__ = {
+	admitHostPath,
 	projectDirectories,
 	readManifest,
 	workspaceOwns,

@@ -155,6 +155,39 @@ async function fixture(
 }
 
 describe("post-turn linter state transitions", () => {
+	it.each(["clean", "findings", "tool-error"] as const)(
+		"persists observed tool identity in %s session reports",
+		async (kind) => {
+			const tool = {
+				tool: "biome" as const,
+				source: "shared" as const,
+				executable: "/opt/biome",
+				nativeBinary: "/opt/biome",
+				version: "2.6.10",
+				projectRoot: "/repo",
+			};
+			const f = await fixture(async (files) => ({
+				...(kind === "findings" ? findings(files) : clean(files)),
+				kind,
+				toolExecutions: [tool],
+			}));
+			await f.turn([a]);
+			const status = f.messages
+				.filter((message) => message.customType === "post-turn-linter-status")
+				.at(-1);
+			expect(status?.details).toMatchObject({
+				status: kind,
+				toolExecutions: [tool],
+			});
+			if (kind === "findings")
+				expect(
+					f.messages.find(
+						(message) => message.customType === "post-turn-linter",
+					)?.details,
+				).toMatchObject({ summary: { toolExecutions: [tool] } });
+		},
+	);
+
 	it("uses the initialized context root for config, relative tool paths and manual runs", async () => {
 		const f = await fixture(async (files) => clean(files), 0, {
 			cwd: "/different/project",
