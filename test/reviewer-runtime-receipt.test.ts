@@ -31,6 +31,19 @@ describe("diagnostic runtime receipt", () => {
 		});
 		expect(JSON.stringify(receipt)).not.toContain("private fixture");
 	});
+	it("projects observed Pi 1.10 identity without admitting private fields", () => {
+		const result = runtimeResultFixture();
+		result.startupIdentity.sdkVersion = "1.10.0";
+		Object.assign(result.startupIdentity, {
+			auth: "private fixture credential",
+		});
+		const receipt = createReviewerRuntimeReceipt(result, "head", "base");
+		expect(receipt?.startup.sdkVersion).toBe("1.10.0");
+		expect(Object.keys(receipt?.startup ?? {}).sort()).toEqual(
+			Object.keys(runtimeResultFixture().startupIdentity).sort(),
+		);
+		expect(JSON.stringify(receipt)).not.toContain("private fixture");
+	});
 	it("does not infer startup from configuration or reviewer prose", () => {
 		const { startupIdentity: _omitted, ...result } = runtimeResultFixture();
 		expect(

@@ -1,4 +1,4 @@
-// Optional local SDK 1.3.0/1.7.0/1.9.0/1.9.1 auth contract, not a live reviewer or startup grant.
+// Optional local SDK 1.3.0/1.7.0/1.9.0/1.9.1/1.10.0 auth contract; no startup grant.
 // Run: node --test scripts/reviewer-sdk-auth-check.mjs
 // Set PI_REVIEWER_SDK_ROOT for a trusted installation outside Homebrew.
 import assert from "node:assert/strict";
@@ -29,7 +29,9 @@ const metadata = JSON.parse(
 	readFileSync(join(sdkRoot, "package.json"), "utf8"),
 );
 assert.equal(metadata.name, "@earendil-works/pi-coding-agent");
-assert.ok(["1.3.0", "1.7.0", "1.9.0", "1.9.1"].includes(metadata.version));
+assert.ok(
+	["1.3.0", "1.7.0", "1.9.0", "1.9.1", "1.10.0"].includes(metadata.version),
+);
 const root = realpathSync(mkdtempSync(join(tmpdir(), "qg-auth-contract-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 // This dedicated test child has no ambient provider credentials or home.

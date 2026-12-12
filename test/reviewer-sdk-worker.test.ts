@@ -30,6 +30,7 @@ import {
 	renderTaskTemplate,
 } from "../src/pr-gate/reviewer.js";
 import {
+	createEvaluationConfiguration,
 	EVALUATION_CLEANUP,
 	evaluationObservationValid,
 } from "../src/pr-gate/reviewer-evaluation.js";
@@ -622,6 +623,43 @@ function supervisedFixture(
 }
 
 describe("supervised SDK route using only owned fabricated SDK modules", () => {
+	it("rejects Pi 1.10.0 evaluation before credentials or worker startup", async () => {
+		const f = supervisedFixture(
+			false,
+			{ sdkVersion: "1.10.0" },
+			{ evaluation: "bounded-v1" },
+		);
+		const result = await f.run();
+		expect(result.report).toBeNull();
+		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
+		expect(result.startupIdentity).toBeUndefined();
+		expect(f.resolveAuth).not.toHaveBeenCalled();
+		expect(f.spawnProcess).not.toHaveBeenCalled();
+		expect(existsSync(f.log)).toBe(false);
+	});
+
+	it("rejects Pi 1.10.0 evaluation in the worker before SDK imports", async () => {
+		const f = fixture({ sdkVersion: "1.10.0" });
+		Object.assign(f.request.model, {
+			api: "openai-completions",
+			maxTokens: 4096,
+		});
+		const preload = fileURLToPath(
+			new URL("../src/pr-gate/reviewer-evaluation.ts", import.meta.url),
+		);
+		Object.assign(f.request, {
+			evaluation: createEvaluationConfiguration(
+				f.request.model,
+				hash(preload),
+				f.request.correlationId,
+			),
+		});
+		const result = await launch(f.request);
+		expect(result.code).toBe(1);
+		expect(result.stdout).toBe("");
+		expect(existsSync(f.log)).toBe(false);
+	});
+
 	for (const scenario of [
 		{ transientFailure: false, reorder: false },
 		{ transientFailure: true, reorder: false },
@@ -1155,7 +1193,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		expect(result[TERMINAL_ASSESSMENT]).toBeUndefined();
 		expect(result.startupIdentity).toBeUndefined();
 	});
-	it.each(["1.3.0", "1.7.0", "1.9.0", "1.9.1"])(
+	it.each(["1.3.0", "1.7.0", "1.9.0", "1.9.1", "1.10.0"])(
 		"accepts SDK %s through parent validation and closed worker startup",
 		async (sdkVersion) => {
 			const f = supervisedFixture(false, { sdkVersion });
@@ -1175,7 +1213,17 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		},
 	);
 
-	for (const sdkVersion of ["1.3.1", "1.7.1", "1.8.0", "1.9.2", "2.0.0"]) {
+	for (const sdkVersion of [
+		"1.3.1",
+		"1.7.1",
+		"1.8.0",
+		"1.9.2",
+		"1.10.1",
+		"1.11.0",
+		"1.10.0-rc.1",
+		"1.10.0+fixture",
+		"2.0.0",
+	]) {
 		it(`rejects unsupported SDK ${sdkVersion} before credentials or spawn`, async () => {
 			const f = supervisedFixture(false, { sdkVersion });
 			const result = await f.run();

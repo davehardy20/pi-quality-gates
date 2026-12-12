@@ -160,7 +160,7 @@ describe("closed evaluation RPC metadata", () => {
 			expect(validEvaluationOwnerFrame(value)).toBe(true);
 		},
 	);
-	it.each(["1.8.0", "1.9.2"])(
+	it.each(["1.8.0", "1.9.2", "1.10.0"])(
 		"rejects evaluation evidence from untested SDK %s",
 		(sdkVersion) => {
 			const value = frame();
