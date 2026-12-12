@@ -1,7 +1,13 @@
 // Controlled Linux subreaper contract. No model, network, or project command.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +19,7 @@ const root = mkdtempSync(join(tmpdir(), "qg-zombie-contract-"));
 try {
 	writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
 	for (const name of ["linter/owned-command", "shared/linux-process-group"]) {
-		mkdirSync(join(root, name.split("/")[0]), {recursive:true});
+		mkdirSync(join(root, name.split("/")[0]), { recursive: true });
 		const text = readFileSync(join(source, `${name}.ts`), "utf8");
 		writeFileSync(
 			join(root, `${name}.js`),

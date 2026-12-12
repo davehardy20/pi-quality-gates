@@ -147,6 +147,34 @@ describe("current versioned LSP evidence over real JSON-RPC", () => {
 		expect(outcome.toolErrorFiles).toEqual([second]);
 		expect(outcome.cleanFiles).toEqual([]);
 	});
+	it.each(["missing", "oversized"])(
+		"settles a partially synchronized client after a %s input fails",
+		async (mode) => {
+			const f = fixture("empty");
+			const second = join(f.root, "b.ts");
+			if (mode === "oversized")
+				writeFileSync(second, Buffer.alloc(4 * 1024 * 1024 + 1));
+			await f.client.start();
+			const outcome = await runQueuedLspChecks(
+				{
+					filePaths: [f.file, second],
+					cwd: f.root,
+					ctx,
+					config: { enabled: true, timeoutMs: 1000, settleMs: 0 },
+				},
+				{ getLspClient: async () => f.client },
+			);
+			expect(outcome.kind).toBe("tool-error");
+			expect(outcome.checkedFiles).toEqual([]);
+			expect(outcome.toolErrorFiles).toEqual([f.file, second]);
+			expect(
+				f.events().some((event) => event.method === "textDocument/didOpen"),
+			).toBe(true);
+			expect(f.client.isAlive()).toBe(false);
+			expect(() => process.kill(f.events()[0].pid, 0)).toThrow();
+		},
+	);
+
 	it("never reuses a delayed publication after close/reopen", async () => {
 		const f = fixture("delayed-old");
 		await f.client.start();

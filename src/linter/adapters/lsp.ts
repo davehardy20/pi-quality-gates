@@ -191,7 +191,11 @@ export async function runQueuedLspChecks(
 				outcomes.push(
 					lspError(
 						missing,
-						"no current versioned diagnostic publication; coverage unverified",
+						operationSignal.aborted &&
+							operationSignal.reason instanceof Error &&
+							operationSignal.reason.name === "TimeoutError"
+							? "LSP deadline exceeded before current versioned diagnostic publication; coverage unverified"
+							: "no current versioned diagnostic publication; coverage unverified",
 					),
 				);
 			outcomes.push({
@@ -212,7 +216,9 @@ export async function runQueuedLspChecks(
 			);
 		} finally {
 			if (client) {
-				if (operationSignal.aborted) await client.stop();
+				// A failed synchronization may already have opened earlier documents.
+				// Without a complete version map, stop the client to settle them all.
+				if (operationSignal.aborted || !versions) await client.stop();
 				else if (versions) {
 					try {
 						for (const [file, version] of versions)
