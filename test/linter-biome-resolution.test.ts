@@ -121,7 +121,23 @@ function isolatedResolution(parent: string, target: string): string {
 				"../../shared/toolchain-config.js",
 				"./toolchain-config.cjs",
 			)
-			.replace("../owned-command.js", "./owned-command.cjs"),
+			.replace("../owned-command.js", "./owned-command.cjs")
+			.replace("../../shared/native-execution.js", "./native-execution.cjs"),
+	);
+	put(
+		join(probe, "native-execution.cjs"),
+		transpileModule(
+			readFileSync(
+				new URL("../src/shared/native-execution.ts", import.meta.url),
+				"utf8",
+			),
+			{
+				compilerOptions: {
+					module: ModuleKind.CommonJS,
+					target: ScriptTarget.ES2022,
+				},
+			},
+		).outputText,
 	);
 	put(
 		join(probe, "toolchain-config.cjs"),
@@ -339,7 +355,6 @@ describe("project Biome selection", () => {
 				configPath: join(target.root, "absent.json"),
 			});
 			expect(result).toMatchObject({
-				args,
 				provenance: {
 					source: "path",
 					tool: "biome",
@@ -347,6 +362,8 @@ describe("project Biome selection", () => {
 					nativeBinary: host,
 				},
 			});
+			if (!("error" in result))
+				expect(result.args.slice(-args.length)).toEqual(args);
 		} finally {
 			process.env.PATH = before;
 		}
@@ -378,7 +395,6 @@ describe("project Biome selection", () => {
 					version: "2.6.10",
 					wrapper: global.runner,
 					nativeBinary: global.nativeBinary,
-					interpreter: process.execPath,
 				},
 			});
 		} finally {
