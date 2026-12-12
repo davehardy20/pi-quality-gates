@@ -96,6 +96,8 @@ If no config file exists, `DEFAULT_CONFIG` from `src/linter/config-loader.ts` is
 
 Default linter assignments: `.md` → markdownlint, `.ts/.tsx/.js/.jsx/.mjs/.cjs` → Biome, `.py/.pyi` → Ruff, `.go` → `gofmt -l` plus module-scoped `go vet ./...`, `.c/.cpp/.cc/.h/.hpp` → cppcheck (with `--suppress=missingIncludeSystem --suppress=checkersReport` — cppcheck runs without system include paths, so unsuppressed `#include <...>` lines are false positives that would latch the lint findings state), `.tf/.tfvars` → tflint, `.rs` → cargo clippy. Files without an extension adapter or completed LSP check are reported as skipped rather than counted as checked.
 
+Biome host selection also supports the optional owner-only `~/.pi/toolchain.json`: `{"schemaVersion":1,"biome":{"sharedCommand":"/opt/homebrew/opt/biome/bin/biome","baselineVersion":"2.6.10"}}`. A declared project dependency takes priority over `sharedCommand`; optional `overrideCommand` deliberately takes priority over both. Invalid selections fail explicitly. Persisted reports include observed tool identities. See [Biome selection](linter.md#pipeline-and-adapter-model) for the contract and trust boundaries.
+
 ### PR gate config
 
 No separate config file. The PR gate uses built-in defaults defined in `src/pr-gate/pr-review-config.ts` and `src/pr-gate/index.ts`. The gate is **enabled by default** and gates `push` and `pr_create` actions.

@@ -1127,6 +1127,7 @@ export function createLinterOrchestrator(
 					overflowHead,
 					files: checkedFiles,
 					skippedFiles,
+					toolExecutions: result.toolExecutions,
 					unresolvedFiles: [...unresolved].map(([file, value]) => ({
 						file,
 						kind: value.kind,
@@ -1160,6 +1161,7 @@ export function createLinterOrchestrator(
 					overflowHead,
 					files: checkedFiles,
 					skippedFiles,
+					toolExecutions: result.toolExecutions,
 				},
 			});
 
@@ -1179,6 +1181,7 @@ export function createLinterOrchestrator(
 					overflowHead,
 					files: checkedFiles,
 					skippedFiles,
+					toolExecutions: result.toolExecutions,
 					affectedFiles: result.affectedFiles,
 					unresolvedFiles: [...unresolved].map(([file, value]) => ({
 						file,
@@ -1228,6 +1231,7 @@ export function createLinterOrchestrator(
 		if (state.shutDown || generation !== runGeneration) return;
 
 		const summary = buildSummaryFirstLintMessage({
+			toolExecutions: result.toolExecutions,
 			report,
 			filesChecked: checkedFiles,
 			skippedFiles,

@@ -12,6 +12,35 @@ import { createLinterPipeline } from "../src/linter/pipeline.js";
 import type { LinterConfig, ValidationOutcome } from "../src/linter/types.js";
 
 describe("linter pipeline characterization", () => {
+	it("keeps distinct project tool identities through merging and summary details", () => {
+		const tools = ["2.5.8", "2.6.10"].map((version) => ({
+			tool: "biome" as const,
+			source: "project" as const,
+			executable: process.execPath,
+			wrapper: `/repo/${version}/bin/biome`,
+			interpreter: process.execPath,
+			nativeBinary: `/repo/${version}/native/biome`,
+			version,
+			projectRoot: `/repo/${version}`,
+		}));
+		const results: ValidationOutcome[] = tools.map((tool) => ({
+			kind: "findings",
+			report: "a.ts:1:1 format fixture",
+			affectedFiles: ["a.ts"],
+			signature: "same finding",
+			toolExecutions: [tool],
+		}));
+		const combined = mergeValidationOutcomes({
+			reportMode: "report-only",
+			results: [...results, results[0]],
+		});
+		expect(combined.toolExecutions).toEqual(tools);
+		const pipeline = createLinterPipeline({ cwd: "/repo" });
+		expect(pipeline.summarize(combined, 1).details.toolExecutions).toEqual(
+			tools,
+		);
+	});
+
 	let tempDir: string;
 
 	beforeEach(() => {

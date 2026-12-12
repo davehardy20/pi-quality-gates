@@ -1,5 +1,4 @@
 import { resolve } from "node:path";
-
 import {
 	capText,
 	displayPath,
@@ -12,6 +11,7 @@ import {
 	truncateText,
 	writeReportSidecar,
 } from "../shared/report-sidecar.js";
+import type { ToolExecutionProvenance } from "./types.js";
 
 export type {
 	LinterReportSidecarMetadata,
@@ -64,6 +64,7 @@ export interface ParsedLintFinding {
 }
 
 export interface LinterReportSummaryDetails {
+	toolExecutions?: ToolExecutionProvenance[];
 	reportId: number;
 	checkedFileCount: number;
 	skippedFileCount: number;
@@ -121,6 +122,7 @@ export async function recoverLinterReportSidecar(
 }
 
 export function buildSummaryFirstLintMessage(args: {
+	toolExecutions?: ToolExecutionProvenance[];
 	report: string;
 	filesChecked: string[];
 	skippedFiles?: string[];
@@ -215,6 +217,9 @@ export function buildSummaryFirstLintMessage(args: {
 	return {
 		message,
 		details: {
+			...(args.toolExecutions?.length
+				? { toolExecutions: args.toolExecutions }
+				: {}),
 			reportId: args.reportId,
 			checkedFileCount: args.filesChecked.length,
 			skippedFileCount: args.skippedFiles?.length ?? 0,

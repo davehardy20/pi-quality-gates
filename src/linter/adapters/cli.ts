@@ -6,7 +6,7 @@ import {
 } from "../../shared/path-utils.js";
 import { runOwnedCommand } from "../owned-command.js";
 import type { CliLinterDefinition, ValidationOutcome } from "../types.js";
-import { resolveBiomeExecution } from "./biome-command.js";
+import { biomeEnvironment, resolveBiomeExecution } from "./biome-command.js";
 import type { LinterAdapter } from "./types.js";
 
 export const BATCH_SIZE = 50;
@@ -53,11 +53,12 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
       );
       return {
         kind: result.kind,
-        report: `--- ${result.name} (${result.fileCount} file${result.fileCount === 1 ? "" : "s"}) ---\n${result.output}`,
+        report: `--- ${result.name} (${result.fileCount} file${result.fileCount === 1 ? "" : "s"}) ---\n${result.output}${result.toolExecutions?.length ? `\nTool execution provenance: ${JSON.stringify(result.toolExecutions)}` : ""}`,
         affectedFiles: result.kind === "findings" ? result.affectedFiles : [],
         signature: result.output,
         validationScope: result.validationScope,
         projectValidations: result.projectValidations,
+        toolExecutions: result.toolExecutions,
         checkedFiles: result.checkedFiles ?? [],
         cleanFiles: result.cleanFiles ?? [],
         findingFiles: result.findingFiles ?? [],
@@ -89,6 +90,7 @@ interface CliRunResult {
   hasToolErrors?: boolean;
   validationScope?: import("../types.js").ValidationScope;
   projectValidations?: import("../types.js").ProjectValidation[];
+  toolExecutions?: import("../types.js").ToolExecutionProvenance[];
 }
 
 async function runCliLinter(
@@ -297,7 +299,11 @@ async function executeCliCommand(
   const cmdParts = noFileArgs
     ? [...linter.args]
     : [...linter.args, ...filePaths];
-  const execution = await resolveBiomeExecution(linter.command, cmdParts, cwd);
+  const execution = await resolveBiomeExecution(linter.command, cmdParts, cwd, {
+    signal,
+    timeoutMs,
+    onCleanupUnconfirmed,
+  });
   if ("error" in execution) {
     return {
       kind: "tool-error",
@@ -312,7 +318,7 @@ async function executeCliCommand(
     execution.args,
     timeoutMs,
     cwd,
-    execution.biomeBinary,
+    execution.provenance ? biomeEnvironment(execution.biomeBinary) : undefined,
     signal,
     onCleanupUnconfirmed,
   );
@@ -324,6 +330,7 @@ async function executeCliCommand(
     return {
       kind: "tool-error",
       name: linter.name,
+      toolExecutions: execution.provenance ? [execution.provenance] : undefined,
       output: result.output,
       fileCount: filePaths.length,
       affectedFiles: [],
@@ -334,6 +341,7 @@ async function executeCliCommand(
     return {
       kind: "tool-error",
       name: linter.name,
+      toolExecutions: execution.provenance ? [execution.provenance] : undefined,
       output: `Error running ${linter.command}: exit ${result.exitCode} without diagnostics`,
       fileCount: filePaths.length,
       affectedFiles: [],
@@ -344,6 +352,7 @@ async function executeCliCommand(
     return {
       kind: "tool-error",
       name: linter.name,
+      toolExecutions: execution.provenance ? [execution.provenance] : undefined,
       output: result.output,
       fileCount: filePaths.length,
       affectedFiles: [],
@@ -358,6 +367,7 @@ async function executeCliCommand(
   return {
     kind: output ? "findings" : "clean",
     name: linter.name,
+    toolExecutions: execution.provenance ? [execution.provenance] : undefined,
     output,
     fileCount: filePaths.length,
     affectedFiles: output ? extractAffectedFiles(output, cwd) : [],
@@ -376,6 +386,13 @@ function mergeCliRunResults(results: CliRunResult[]): CliRunResult {
   }
 
   const metadata = {
+    toolExecutions: Array.from(
+      new Map(
+        results
+          .flatMap((r) => r.toolExecutions ?? [])
+          .map((tool) => [JSON.stringify(tool), tool]),
+      ).values(),
+    ),
     checkedFiles: normalizeAndSortPaths(
       results.flatMap((r) => r.checkedFiles ?? []),
     ),
@@ -672,26 +689,10 @@ async function spawnCommand(
   args: string[],
   timeoutMs: number,
   cwd?: string,
-  biomeBinary?: string,
+  env?: NodeJS.ProcessEnv,
   signal?: AbortSignal,
   onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
 ): Promise<{ output: string; exitCode: number | null }> {
-  let env: NodeJS.ProcessEnv | undefined;
-  if (biomeBinary) {
-    env = { ...process.env };
-    // Windows environment names are case-insensitive. Remove every variant,
-    // then force only the validated matching native binary, without preloads.
-    for (const key of Object.keys(env)) {
-      if (
-        ["BIOME_BINARY", "NODE_OPTIONS", "NODE_PATH"].includes(
-          key.toUpperCase(),
-        )
-      ) {
-        delete env[key];
-      }
-    }
-    env.BIOME_BINARY = biomeBinary;
-  }
   return runOwnedCommand({
     command,
     args,

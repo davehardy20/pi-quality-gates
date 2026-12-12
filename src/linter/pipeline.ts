@@ -243,6 +243,7 @@ export function createLinterPipeline(
 		reportId: number,
 	): ReturnType<typeof buildSummaryFirstLintMessage> {
 		return buildSummaryFirstLintMessage({
+			toolExecutions: outcome.toolExecutions,
 			report: outcome.report,
 			filesChecked: outcome.checkedFiles,
 			skippedFiles: outcome.skippedFiles,

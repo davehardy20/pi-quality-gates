@@ -1,0 +1,321 @@
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	__test__ as biomeTest,
+	resolveBiomeExecution,
+} from "../src/linter/adapters/biome-command.js";
+import {
+	parseToolchainConfig,
+	readToolchainConfig,
+} from "../src/shared/toolchain-config.js";
+
+const roots: string[] = [];
+function fixture() {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-toolchain-")));
+	roots.push(root);
+	mkdirSync(join(root, ".git"));
+	writeFileSync(join(root, "package.json"), "{}");
+	const command = join(root, "host-biome");
+	writeFileSync(
+		command,
+		`#!${process.execPath}\nconsole.log(process.argv.includes('--version') ? 'Version: 2.6.10' : 'Checked 1 file in 1ms. No fixes applied.');\n`,
+	);
+	chmodSync(command, 0o755);
+	const configPath = join(root, "toolchain.json");
+	const config = {
+		schemaVersion: 1,
+		biome: { sharedCommand: command, baselineVersion: "2.6.10" },
+	};
+	writeFileSync(configPath, JSON.stringify(config));
+	return { root, command, configPath, config };
+}
+afterEach(() => {
+	for (const root of roots.splice(0))
+		rmSync(root, { recursive: true, force: true });
+});
+
+describe("owner toolchain configuration", () => {
+	it("bounds provenance traversal and rejects missing chains", async () => {
+		const f = fixture();
+		const outside = fixture();
+		for (let index = 0; index < 42; index++)
+			symlinkSync(
+				index === 41 ? "host-biome" : `chain-${index + 1}`,
+				join(outside.root, `chain-${index}`),
+			);
+		expect(
+			await biomeTest.admitHostPath(join(outside.root, "chain-0"), f.root),
+		).toBe(false);
+		const long = join(outside.root, "long-route");
+		symlinkSync(`${"./".repeat(260)}host-biome`, long);
+		expect(await biomeTest.admitHostPath(long, f.root)).toBe(false);
+		expect(
+			await biomeTest.admitHostPath(join(outside.root, "absent"), f.root),
+		).toBe(false);
+		expect(await biomeTest.admitHostPath(outside.command, f.root)).toBe(true);
+	});
+	it.each([
+		"project-bin",
+		"ancestor-bin",
+		"external-link",
+		"outside-node-bin",
+		"outside-node-bin-alias",
+		"outside-node-bin-target",
+		"project-file-chain",
+		"outside-bin-file-chain",
+		"relative-parent-chain",
+		"directory-alias",
+	])("never probes an undeclared project PATH executable: %s", async (kind) => {
+		const f = fixture();
+		const outside = fixture();
+		const marker = join(f.root, "executed");
+		const projectBin = join(f.root, "bin");
+		mkdirSync(projectBin);
+		const executable = join(projectBin, "biome");
+		writeFileSync(
+			executable,
+			`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); console.log('Version: 2.6.10');\n`,
+		);
+		chmodSync(executable, 0o755);
+		let directory = projectBin;
+		let cwd = f.root;
+		if (kind === "ancestor-bin") {
+			cwd = join(f.root, "src", "nested");
+			mkdirSync(cwd, { recursive: true });
+		}
+		if (kind === "external-link") {
+			directory = join(outside.root, "bin");
+			mkdirSync(directory);
+			symlinkSync(executable, join(directory, "biome"));
+		}
+		if (kind === "outside-node-bin") {
+			directory = join(outside.root, "node_modules", ".bin");
+			mkdirSync(directory, { recursive: true });
+			writeFileSync(join(directory, "biome"), readFileSync(executable));
+			chmodSync(join(directory, "biome"), 0o755);
+		}
+		if (
+			kind === "outside-node-bin-alias" ||
+			kind === "outside-node-bin-target"
+		) {
+			const dependencyBin = join(outside.root, "node_modules", ".bin");
+			mkdirSync(dependencyBin, { recursive: true });
+			const externalExecutable = join(outside.root, "actual-biome");
+			writeFileSync(externalExecutable, readFileSync(executable));
+			chmodSync(externalExecutable, 0o755);
+			directory = join(outside.root, "alias");
+			if (kind === "outside-node-bin-alias") {
+				symlinkSync(externalExecutable, join(dependencyBin, "biome"));
+				symlinkSync(dependencyBin, directory, "dir");
+			} else {
+				mkdirSync(directory);
+				writeFileSync(join(dependencyBin, "biome"), readFileSync(executable));
+				chmodSync(join(dependencyBin, "biome"), 0o755);
+				symlinkSync(join(dependencyBin, "biome"), join(directory, "biome"));
+			}
+		}
+		if (kind === "directory-alias") {
+			const externalExecutable = join(outside.root, "actual-biome");
+			writeFileSync(externalExecutable, readFileSync(executable));
+			chmodSync(externalExecutable, 0o755);
+			rmSync(executable);
+			symlinkSync(externalExecutable, executable);
+			directory = join(outside.root, "alias");
+			symlinkSync(projectBin, directory, "dir");
+		}
+		if (
+			[
+				"project-file-chain",
+				"outside-bin-file-chain",
+				"relative-parent-chain",
+			].includes(kind)
+		) {
+			const actual = join(outside.root, "actual-biome");
+			writeFileSync(actual, readFileSync(executable));
+			chmodSync(actual, 0o755);
+			directory = join(outside.root, "bin");
+			mkdirSync(directory);
+			if (kind === "project-file-chain") {
+				rmSync(executable);
+				symlinkSync(actual, executable);
+				symlinkSync(executable, join(directory, "biome"));
+			} else if (kind === "outside-bin-file-chain") {
+				const dependencyBin = join(outside.root, "node_modules", ".bin");
+				mkdirSync(dependencyBin, { recursive: true });
+				symlinkSync(actual, join(dependencyBin, "biome"));
+				symlinkSync(join(dependencyBin, "biome"), join(directory, "biome"));
+			} else {
+				symlinkSync(projectBin, join(outside.root, "route"), "dir");
+				symlinkSync(
+					`../route/../../${basename(outside.root)}/actual-biome`,
+					join(directory, "biome"),
+				);
+			}
+		}
+		const before = process.env.PATH;
+		try {
+			process.env.PATH = directory;
+			expect(
+				await resolveBiomeExecution("biome", [], cwd, {
+					configPath: join(f.root, "absent.json"),
+				}),
+			).toHaveProperty("error");
+			expect(existsSync(marker)).toBe(false);
+		} finally {
+			process.env.PATH = before;
+		}
+	});
+	const cases: Array<{ name: string; valid: boolean; value: unknown }> =
+		JSON.parse(
+			readFileSync(
+				new URL("./fixtures/toolchain-config-cases.json", import.meta.url),
+				"utf8",
+			),
+		);
+	it.each(cases)("shared contract: $name", ({ valid, value }) => {
+		if (valid) expect(() => parseToolchainConfig(value)).not.toThrow();
+		else
+			expect(() => parseToolchainConfig(value)).toThrow(
+				"Invalid global toolchain configuration",
+			);
+	});
+	it("accepts the closed machine-level contract and absent configuration", async () => {
+		const f = fixture();
+		expect(await readToolchainConfig(f.configPath)).toEqual(f.config.biome);
+		expect(
+			await readToolchainConfig(join(f.root, "absent.json")),
+		).toBeUndefined();
+	});
+	it.each([
+		{
+			schemaVersion: 2,
+			biome: { sharedCommand: "/tool", baselineVersion: "2.6.10" },
+		},
+		{
+			schemaVersion: 1,
+			extra: true,
+			biome: { sharedCommand: "/tool", baselineVersion: "2.6.10" },
+		},
+		{
+			schemaVersion: 1,
+			biome: { sharedCommand: "biome", baselineVersion: "2.6.10" },
+		},
+		{
+			schemaVersion: 1,
+			biome: { sharedCommand: "/tool", baselineVersion: "latest" },
+		},
+		{
+			schemaVersion: 1,
+			biome: {
+				sharedCommand: "/tool",
+				baselineVersion: "2.6.10",
+				args: ["--write"],
+			},
+		},
+	])(
+		"rejects invalid/unknown fields without echoing contents",
+		async (config) => {
+			const f = fixture();
+			writeFileSync(f.configPath, JSON.stringify(config));
+			await expect(readToolchainConfig(f.configPath)).rejects.toThrow(
+				"Invalid global toolchain configuration",
+			);
+		},
+	);
+	it("rejects symlinks and oversized configuration", async () => {
+		const f = fixture();
+		const link = join(f.root, "link.json");
+		symlinkSync(f.configPath, link);
+		await expect(readToolchainConfig(link)).rejects.toThrow();
+		writeFileSync(f.configPath, " ".repeat(64 * 1024 + 1));
+		await expect(readToolchainConfig(f.configPath)).rejects.toThrow();
+	});
+	it("selects the shared tool for an undeclared project and records actual version", async () => {
+		const f = fixture();
+		const result = await resolveBiomeExecution("biome", ["check"], f.root, {
+			configPath: f.configPath,
+		});
+		expect(result).toMatchObject({
+			command: f.command,
+			provenance: {
+				tool: "biome",
+				source: "shared",
+				version: "2.6.10",
+				baselineVersion: "2.6.10",
+				baselineDrift: false,
+			},
+		});
+	});
+	it("rejects the unrelated npm program instead of treating its version as Biome", async () => {
+		const f = fixture();
+		writeFileSync(f.command, `#!${process.execPath}\nconsole.log('0.3.3');\n`);
+		expect(
+			await resolveBiomeExecution("biome", [], f.root, {
+				configPath: f.configPath,
+			}),
+		).toMatchObject({
+			error: expect.stringContaining("Biome identity/version"),
+		});
+	});
+	it("does not fall through a malformed config or missing configured tool", async () => {
+		const f = fixture();
+		writeFileSync(f.configPath, "{");
+		expect(
+			await resolveBiomeExecution("biome", [], f.root, {
+				configPath: f.configPath,
+			}),
+		).toMatchObject({ error: expect.stringContaining("global toolchain") });
+		writeFileSync(f.configPath, JSON.stringify(f.config));
+		rmSync(f.command);
+		expect(
+			await resolveBiomeExecution("biome", [], f.root, {
+				configPath: f.configPath,
+			}),
+		).toMatchObject({ error: expect.stringContaining("configured Biome") });
+	});
+	it("owner override wins over a broken declared project installation", async () => {
+		const f = fixture();
+		writeFileSync(
+			join(f.root, "package.json"),
+			JSON.stringify({ devDependencies: { "@biomejs/biome": "2.5.8" } }),
+		);
+		writeFileSync(
+			f.configPath,
+			JSON.stringify({
+				...f.config,
+				biome: { ...f.config.biome, overrideCommand: f.command },
+			}),
+		);
+		expect(
+			await resolveBiomeExecution("biome", [], f.root, {
+				configPath: f.configPath,
+			}),
+		).toMatchObject({ provenance: { source: "override" } });
+	});
+	it("a broken declared project installation cannot borrow the shared tool", async () => {
+		const f = fixture();
+		writeFileSync(
+			join(f.root, "package.json"),
+			JSON.stringify({ devDependencies: { "@biomejs/biome": "^2.5.8" } }),
+		);
+		expect(
+			await resolveBiomeExecution("biome", [], f.root, {
+				configPath: f.configPath,
+			}),
+		).toMatchObject({
+			error: expect.stringContaining("Project Biome is unavailable"),
+		});
+	});
+});

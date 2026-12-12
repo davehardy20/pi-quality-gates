@@ -151,7 +151,7 @@ Import paths use `.js` extensions in source files (NodeNext module resolution co
 
 ## Biome configuration
 
-`/biome.json` — Biome 2.6.6. Formatter enabled, tab indent, LF line endings. Eight specific files use 2-space indent override:
+`/biome.json` — Biome 2.6.10. Formatter enabled, tab indent, LF line endings. Eight specific files use 2-space indent override:
 
 - `src/linter/adapters/cli.ts`
 - `src/pr-gate/gate-decision.ts`
