@@ -12,12 +12,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	__test__ as biomeTest,
 	resolveBiomeExecution,
 } from "../src/linter/adapters/biome-command.js";
+import { __test__ as cliTest } from "../src/linter/adapters/cli.js";
 import {
 	parseToolchainConfig,
 	readToolchainConfig,
@@ -49,6 +50,173 @@ afterEach(() => {
 });
 
 describe("owner toolchain configuration", () => {
+	it("does not activate inherited shell tracing during probes or checks", async () => {
+		const f = fixture();
+		const outside = fixture();
+		const marker = join(f.root, "shell-trace-executed");
+		const observed = join(outside.root, "observed");
+		writeFileSync(
+			outside.command,
+			`#!/bin/bash\nif [ -n "\${ShellOpts-}\${BashOpts-}\${Ps4-}" ]; then exit 2; fi\nprintf '%s\\n' "$1" >> '${observed}'\nif [ "$1" = '--version' ]; then printf 'Version: 2.6.10\\n'; else printf 'Checked 1 file in 1ms. No fixes applied.\\n'; fi\n`,
+		);
+		writeFileSync(
+			f.configPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				biome: { sharedCommand: outside.command, baselineVersion: "2.6.10" },
+			}),
+		);
+		const file = join(f.root, "index.ts");
+		writeFileSync(file, "export const value = 1;\n");
+		const values = {
+			SHELLOPTS: "xtrace",
+			BASHOPTS: "extglob",
+			PS4: `$(printf x >> '${marker}') `,
+			ShellOpts: "xtrace",
+			BashOpts: "extglob",
+			Ps4: `$(printf x >> '${marker}') `,
+		};
+		const previous = Object.fromEntries(
+			Object.keys(values).map((key) => [key, process.env[key]]),
+		);
+		try {
+			Object.assign(process.env, values);
+			const result = await cliTest.executeCliCommand(
+				[file],
+				{ type: "cli", command: "biome", args: ["check"], name: "Biome" },
+				1000,
+				f.root,
+				false,
+				undefined,
+				undefined,
+				f.configPath,
+			);
+			expect(existsSync(marker)).toBe(false);
+			expect(result.kind).toBe("clean");
+			expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
+				"--version",
+				"check",
+			]);
+		} finally {
+			for (const [key, value] of Object.entries(previous)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	});
+	it("does not source project shell loaders during host-wrapper probes or checks", async () => {
+		const f = fixture();
+		const outside = fixture();
+		const marker = join(f.root, "shell-loader-executed");
+		const loader = join(f.root, "loader.sh");
+		writeFileSync(loader, `printf called >> '${marker}'\n`);
+		const observed = join(outside.root, "observed");
+		writeFileSync(
+			outside.command,
+			`#!/bin/bash\nif [ "$BIOME_LOG_LEVEL" != info ]; then exit 2; fi\nprintf '%s\\n' "$1" >> '${observed}'\nif [ "$1" = '--version' ]; then printf 'Version: 2.6.10\\n'; else printf 'Checked 1 file in 1ms. No fixes applied.\\n'; fi\n`,
+		);
+		writeFileSync(
+			f.configPath,
+			JSON.stringify({
+				schemaVersion: 1,
+				biome: { sharedCommand: outside.command, baselineVersion: "2.6.10" },
+			}),
+		);
+		const file = join(f.root, "index.ts");
+		writeFileSync(file, "export const value = 1;\n");
+		const keys = ["BASH_ENV", "ENV", "Bash_Env", "Env", "BIOME_LOG_LEVEL"];
+		const previous = keys.map((key) => process.env[key]);
+		try {
+			for (const key of keys)
+				process.env[key] = key === "BIOME_LOG_LEVEL" ? "info" : loader;
+			const result = await cliTest.executeCliCommand(
+				[file],
+				{ type: "cli", command: "biome", args: ["check"], name: "Biome" },
+				1000,
+				f.root,
+				false,
+				undefined,
+				undefined,
+				f.configPath,
+			);
+			expect(existsSync(marker)).toBe(false);
+			expect(result.kind).toBe("clean");
+			expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
+				"--version",
+				"check",
+			]);
+		} finally {
+			for (const [index, key] of keys.entries()) {
+				if (previous[index] === undefined) delete process.env[key];
+				else process.env[key] = previous[index];
+			}
+		}
+	});
+	it.each(["path", "shared", "override"])(
+		"protects both probe and check interpreters for an external env-node wrapper: %s",
+		async (source) => {
+			const f = fixture();
+			const outside = fixture();
+			const cwd = join(f.root, "src");
+			mkdirSync(cwd);
+			const file = join(cwd, "index.ts");
+			writeFileSync(file, "export const value = 1;\n");
+			const marker = join(f.root, "project-node-executed");
+			const observed = join(outside.root, "wrapper-observed");
+			const projectBin = join(f.root, "bin");
+			mkdirSync(projectBin);
+			const fakeNode = join(projectBin, "node");
+			writeFileSync(
+				fakeNode,
+				`#!/bin/sh\nprintf called > '${marker}'\nprintf 'Version: 2.6.10\\n'\n`,
+			);
+			chmodSync(fakeNode, 0o755);
+			const hostBin = join(outside.root, "bin");
+			mkdirSync(hostBin);
+			const wrapper = join(hostBin, "biome");
+			writeFileSync(
+				wrapper,
+				`#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(observed)}, (process.argv.includes('--version')?'probe:':'check:')+process.execPath+'\\n');console.log(process.argv.includes('--version')?'Version: 2.6.10':'Checked 1 file in 1ms. No fixes applied.');\n`,
+			);
+			chmodSync(wrapper, 0o755);
+			const configPath =
+				source === "path" ? join(f.root, "absent.json") : f.configPath;
+			if (source !== "path")
+				writeFileSync(
+					configPath,
+					JSON.stringify({
+						schemaVersion: 1,
+						biome: {
+							sharedCommand: wrapper,
+							baselineVersion: "2.6.10",
+							...(source === "override" ? { overrideCommand: wrapper } : {}),
+						},
+					}),
+				);
+			const previous = process.env.PATH;
+			try {
+				process.env.PATH = `${projectBin}${delimiter}${hostBin}`;
+				const result = await cliTest.executeCliCommand(
+					[file],
+					{ type: "cli", command: "biome", args: ["check"], name: "Biome" },
+					1000,
+					cwd,
+					false,
+					undefined,
+					undefined,
+					configPath,
+				);
+				expect(existsSync(marker)).toBe(false);
+				expect(result.kind).toBe("clean");
+				expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
+					`probe:${process.execPath}`,
+					`check:${process.execPath}`,
+				]);
+			} finally {
+				process.env.PATH = previous;
+			}
+		},
+	);
 	it.each([0n, 1, -1])(
 		"refuses zero or non-bigint directory identity: %s",
 		async (inode) => {

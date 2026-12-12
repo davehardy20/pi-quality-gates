@@ -285,6 +285,8 @@ async function executeCliCommand(
   noFileArgs: boolean,
   signal?: AbortSignal,
   onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
+  /** Private test seam; public tools cannot supply an owner config path. */
+  configPath?: string,
 ): Promise<CliRunResult> {
   if (filePaths.length === 0) {
     return {
@@ -300,6 +302,7 @@ async function executeCliCommand(
     ? [...linter.args]
     : [...linter.args, ...filePaths];
   const execution = await resolveBiomeExecution(linter.command, cmdParts, cwd, {
+    configPath,
     signal,
     timeoutMs,
     onCleanupUnconfirmed,
@@ -318,7 +321,9 @@ async function executeCliCommand(
     execution.args,
     timeoutMs,
     cwd,
-    execution.provenance ? biomeEnvironment(execution.biomeBinary) : undefined,
+    execution.provenance
+      ? biomeEnvironment(execution.biomeBinary, execution.trustedPath)
+      : undefined,
     signal,
     onCleanupUnconfirmed,
   );
@@ -705,6 +710,7 @@ async function spawnCommand(
 }
 
 export const __test__ = {
+  executeCliCommand,
   extractIssueLocations,
   extractAffectedFiles,
   normalizeCliOutput,

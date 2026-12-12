@@ -27,11 +27,34 @@ interface CliExecution {
 	provenance?: ToolExecutionProvenance;
 	expectedVersion?: string;
 	projectRoot?: string;
+	/** Private executable environment; never accepted from model tool parameters. */
+	trustedPath?: string;
 }
 
 type BiomeResolution = CliExecution | { error: string };
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const INVALID_INSTALL = "Invalid project Biome installation";
+const LOADER_ENVIRONMENT_KEYS = new Set([
+	"BIOME_BINARY",
+	"NODE_OPTIONS",
+	"NODE_PATH",
+	"BASH_ENV",
+	"SHELLOPTS",
+	"BASHOPTS",
+	"PS4",
+	"ENV",
+	"ZDOTDIR",
+	"PYTHONPATH",
+	"PYTHONHOME",
+	"PYTHONSTARTUP",
+	"PYTHONUSERBASE",
+	"RUBYOPT",
+	"RUBYLIB",
+	"PERL5OPT",
+	"PERL5LIB",
+	"PERLLIB",
+	"GCONV_PATH",
+]);
 
 export interface BiomeResolverOptions {
 	/** Owner factory/test injection only; not exposed in tool parameters. */
@@ -105,6 +128,10 @@ async function hostBiome(
 	options: BiomeResolverOptions,
 	projectRoot?: string,
 ): Promise<BiomeResolution> {
+	const checkedRoot =
+		projectRoot ??
+		(await projectDirectories(await fs.realpath(cwd))).at(-1) ??
+		(await fs.realpath(cwd));
 	let selected = configured;
 	if (!selected) {
 		for (const directory of (process.env.PATH ?? "").split(delimiter)) {
@@ -115,13 +142,7 @@ async function hostBiome(
 			);
 			try {
 				await fs.access(candidate, constants.X_OK);
-				if (
-					!(await admitHostPath(
-						candidate,
-						projectRoot ?? (await fs.realpath(cwd)),
-					))
-				)
-					continue;
+				if (!(await admitHostPath(candidate, checkedRoot))) continue;
 				selected = candidate;
 				break;
 			} catch {
@@ -165,6 +186,7 @@ async function hostBiome(
 					args: [physical, ...args],
 					biomeBinary,
 					expectedVersion: String(manifest.version),
+					projectRoot: checkedRoot,
 				},
 				source,
 				args,
@@ -175,7 +197,7 @@ async function hostBiome(
 		}
 	}
 	return identifyBiome(
-		{ command: physical, args },
+		{ command: physical, args, projectRoot: checkedRoot },
 		source,
 		args,
 		cwd,
@@ -282,17 +304,41 @@ async function admitHostPath(
 }
 
 /** The same sanitized environment is used for identity probing and checks. */
-export function biomeEnvironment(biomeBinary?: string): NodeJS.ProcessEnv {
+export function biomeEnvironment(
+	biomeBinary?: string,
+	trustedPath?: string,
+): NodeJS.ProcessEnv {
 	const env = Object.fromEntries(
-		Object.entries(process.env).filter(
-			([key]) =>
-				!["BIOME_BINARY", "NODE_OPTIONS", "NODE_PATH"].includes(
-					key.toUpperCase(),
-				),
-		),
+		Object.entries(process.env).filter(([key]) => {
+			const name = key.toUpperCase();
+			return (
+				!LOADER_ENVIRONMENT_KEYS.has(name) &&
+				!["LD_", "DYLD_", "BASH_FUNC_"].some((prefix) =>
+					name.startsWith(prefix),
+				)
+			);
+		}),
 	);
 	if (biomeBinary) env.BIOME_BINARY = biomeBinary;
+	if (trustedPath !== undefined) {
+		for (const key of Object.keys(env))
+			if (key.toUpperCase() === "PATH") delete env[key];
+		env.PATH = trustedPath;
+	}
 	return env;
+}
+
+async function trustedBiomePath(projectRoot: string): Promise<string> {
+	const directories = new Set([dirname(process.execPath)]);
+	for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+		if (
+			directory &&
+			isAbsolute(directory) &&
+			(await admitHostPath(directory, projectRoot))
+		)
+			directories.add(directory);
+	}
+	return [...directories].join(delimiter);
 }
 
 async function identifyBiome(
@@ -303,13 +349,15 @@ async function identifyBiome(
 	config: BiomeToolchainConfig | undefined,
 	options: BiomeResolverOptions,
 ): Promise<BiomeResolution> {
+	const checkedRoot = execution.projectRoot ?? (await fs.realpath(cwd));
+	const trustedPath = await trustedBiomePath(checkedRoot);
 	const probe = await runOwnedCommand({
 		command: execution.command,
 		args: execution.biomeBinary
 			? [execution.args[0], "--version"]
 			: ["--version"],
 		cwd,
-		env: biomeEnvironment(execution.biomeBinary),
+		env: biomeEnvironment(execution.biomeBinary, trustedPath),
 		timeoutMs: Math.min(options.timeoutMs ?? 5000, 5000),
 		signal: options.signal,
 		onCleanupUnconfirmed: options.onCleanupUnconfirmed,
@@ -338,6 +386,7 @@ async function identifyBiome(
 		!execution.biomeBinary && (await isNativeExecutable(execution.command));
 	return {
 		...selected,
+		trustedPath,
 		provenance: {
 			tool: "biome",
 			source,
