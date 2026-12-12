@@ -5,7 +5,8 @@
  * lsp-tools.ts and post-turn-linter.
  */
 
-import { spawnSync } from "node:child_process";
+import { constants, promises as fs } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import {
 	getInstallInstructions,
 	installLanguageServer,
@@ -51,10 +52,19 @@ export function updateLspStatus(ctx: LspServiceContext): void {
 	ctx.ui.setStatus("lsp", `🌐 LSP: ${unique.join(", ")}`);
 }
 
+export interface LspStartupOptions {
+	timeoutMs?: number;
+	signal?: AbortSignal;
+	/** Background validation must never install dependencies. */
+	allowInstall?: boolean;
+}
+
 export async function getLspClient(
 	filePath: string,
 	ctx: LspServiceContext,
+	options: LspStartupOptions = {},
 ): Promise<LSPClient | null> {
+	options.signal?.throwIfAborted();
 	if (shuttingDown || stoppingAllPromise) return null;
 
 	const server = findServerForFile(filePath);
@@ -63,67 +73,84 @@ export async function getLspClient(
 	const root = findWorkspaceRoot(filePath);
 	const key = `${server.id}:${root}`;
 
+	const pendingStart = pendingStarts.get(key);
+	if (pendingStart) {
+		// A background check cannot inherit an unrelated install/start operation.
+		if (options.allowInstall === false) return null;
+		return waitForSharedStart(pendingStart, options);
+	}
 	const existingClient = clients.get(key);
 	if (existingClient?.isAlive()) return existingClient;
 
-	const pendingStart = pendingStarts.get(key);
-	if (pendingStart) return pendingStart;
-
-	// Check if binary exists
-	const binaryName = server.command[0];
-	const isWindows = process.platform === "win32";
-	let binaryExists = false;
-	try {
-		const checkCmd = isWindows ? "where" : "which";
-		const result = spawnSync(checkCmd, [binaryName], { stdio: "ignore" });
-		binaryExists = result.status === 0;
-	} catch {
-		binaryExists = false;
-	}
-
-	// Try auto-install
-	if (!binaryExists && getAutoInstallEnabled()) {
-		safeNotify(
-			ctx,
-			`🔧 LSP: ${server.id} not found. Attempting auto-install...`,
-			"info",
-		);
-		const installed = await installLanguageServer(server.id, binaryName, root);
-		if (!installed) {
-			safeNotify(
-				ctx,
-				`❌ LSP: Failed to auto-install ${server.id}.\nInstall manually:\n  ${getInstallInstructions(binaryName)}`,
-				"error",
-			);
-			return null;
-		}
-		safeNotify(ctx, `✅ LSP: ${server.id} installed successfully.`, "info");
-	}
-
-	const startupPromise = (async () => {
-		const client = new LSPClient(root, server.command);
+	// Register the complete operation before its first await (including install).
+	const startupPromise = Promise.resolve().then(async () => {
+		let client: LSPClient | null = null;
 		try {
-			await client.start();
-			if (shuttingDown || stoppingAllPromise) {
-				await stopClientForShutdown(client);
+			if (existingClient) {
+				await existingClient.stop();
+				clients.delete(key);
+			}
+			options.signal?.throwIfAborted();
+			if (shuttingDown || stoppingAllPromise) return null;
+			const binaryName = server.command[0];
+			const binaryExists = await executableExists(binaryName, root);
+			if (!binaryExists) {
+				if (options.allowInstall === false || !getAutoInstallEnabled()) {
+					safeNotify(
+						ctx,
+						`LSP: ${server.id} is unavailable. Install manually: ${getInstallInstructions(binaryName)}`,
+						"error",
+					);
+					return null;
+				}
+				safeNotify(
+					ctx,
+					`LSP: ${server.id} not found. Attempting auto-install...`,
+					"info",
+				);
+				const installed = await installLanguageServer(
+					server.id,
+					binaryName,
+					root,
+				);
+				if (!installed) {
+					safeNotify(
+						ctx,
+						`LSP: Failed to install ${server.id}. ${getInstallInstructions(binaryName)}`,
+						"error",
+					);
+					return null;
+				}
+			}
+			options.signal?.throwIfAborted();
+			if (shuttingDown || stoppingAllPromise) return null;
+			client = new LSPClient(root, server.command, options.timeoutMs);
+			// Keep ownership visible even during initialization/failed-start cleanup.
+			clients.set(key, client);
+			await client.start(options.signal);
+			if (shuttingDown || stoppingAllPromise || options.signal?.aborted) {
+				await client.stop();
+				clients.delete(key);
 				return null;
 			}
-			clients.set(key, client);
 			updateLspStatus(ctx);
 			return client;
 		} catch (err) {
-			if (!(shuttingDown || stoppingAllPromise)) {
+			if (client) {
+				await client.stop();
+				clients.delete(key);
+			}
+			if (!(shuttingDown || stoppingAllPromise))
 				safeNotify(
 					ctx,
-					`❌ LSP: Failed to start ${server.id}: ${err instanceof Error ? err.message : String(err)}`,
+					`LSP: Failed to start ${server.id}: ${err instanceof Error ? err.message : String(err)}`,
 					"error",
 				);
-			}
 			return null;
 		} finally {
 			pendingStarts.delete(key);
 		}
-	})();
+	});
 
 	pendingStarts.set(key, startupPromise);
 	return startupPromise;
@@ -191,5 +218,59 @@ function safeNotify(
 ): void {
 	if (ctx.hasUI) {
 		ctx.ui.notify(message, level);
+	}
+}
+
+async function executableExists(
+	command: string,
+	root: string,
+): Promise<boolean> {
+	const extensions =
+		process.platform === "win32"
+			? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")]
+			: [""];
+	const candidates =
+		isAbsolute(command) || command.includes("/") || command.includes("\\")
+			? [isAbsolute(command) ? command : join(root, command)]
+			: (process.env.PATH ?? "")
+					.split(delimiter)
+					.map((directory) => join(directory || root, command));
+	for (const candidate of candidates)
+		for (const extension of extensions) {
+			try {
+				const path = candidate + extension;
+				const stat = await fs.stat(path);
+				if (!stat.isFile()) continue;
+				await fs.access(
+					path,
+					process.platform === "win32" ? constants.F_OK : constants.X_OK,
+				);
+				return true;
+			} catch {
+				/* try next PATH entry */
+			}
+		}
+	return false;
+}
+
+async function waitForSharedStart(
+	pending: Promise<LSPClient | null>,
+	options: LspStartupOptions,
+): Promise<LSPClient | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let abort: (() => void) | undefined;
+	try {
+		return await Promise.race([
+			pending,
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), options.timeoutMs ?? 15000);
+				abort = () => resolve(null);
+				options.signal?.addEventListener("abort", abort, { once: true });
+				if (options.signal?.aborted) abort();
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+		if (abort) options.signal?.removeEventListener("abort", abort);
 	}
 }

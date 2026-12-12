@@ -120,7 +120,9 @@ Files with 2-space indent (biome.json override):
 | `test/sidecar.test.ts` | Integration | Secret redaction, sidecar write with metadata, recovery modes (metadata/preview/slice/full), session ID derivation, recovery arg parsing, env-var sidecar directory. Real filesystem I/O. |
 | `test/lsp-auto-installer-characterization.test.ts` | Characterization | `installLanguageServer` observable fallback chain: existing binary, rustup for rust-analyzer, `go install` for gopls, npm global install, local project install (lockfile-detected package manager: bun/pnpm/yarn/npm), undefined on unsupported/failed. Skipped on Windows; controls `PATH` with temp dirs and fake executables. |
 
-`linter-overflow-ledger.test.ts` covers bounded persistent epochs, concurrent transitions, digest-bound replay and retirement debt. State tests cover 1,001-file drains, hard-cap recovery including later mutations, root/session restore and confirmed deletion versus access failure.
+Linter remediation regressions: `linter-config-validation.test.ts` covers typed bounds, config precedence, nonregular/oversize input, no credential/value echo and safe recovery. `linter-overflow-ledger.test.ts` covers persistent bounded epochs, concurrent transitions, digest-bound replay, hard limits and retirement debt; state tests cover 1,001-file drains, hard-cap recovery with later mutations, root/session restore and confirmed deletion versus access failure. `linter-lsp-evidence.test.ts` runs controlled real JSON-RPC servers for fresh/empty/stale/versionless/malformed publication, close/reopen versions, crashes, deadlines and TERM-resistant cleanup. `lsp-service-lifecycle.test.ts` checks a background caller cannot inherit a legacy pending startup/install. No provider/network call is needed for these tests.
+
+An isolated real Pyright 1.1.409 smoke on Node22.24.0 with Docker networking disabled produced a versioned type finding, then a fresh empty publication after correction, and confirmed process cleanup. This establishes that installed server's exercised behavior, not every LSP server; versionless servers remain deliberately unverified.
 
 ### PR gate tests
 

@@ -14,6 +14,7 @@ import {
 	StreamMessageReader,
 	StreamMessageWriter,
 } from "vscode-jsonrpc/node.js";
+import { observeLinuxProcessGroup } from "./linux-process-group.js";
 import { normalizePath, uriToNormalizedPath } from "./path-utils.js";
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -105,6 +106,11 @@ interface LSPClientState {
 	connection: MessageConnection;
 	process: ReturnType<typeof spawn>;
 	diagnostics: Map<string, LSPDiagnostic[]>;
+	publications: Map<
+		string,
+		{ version: number | null; diagnostics: LSPDiagnostic[]; receivedAt: number }
+	>;
+	closed: Promise<void>;
 	documentVersions: Map<string, number>;
 	openDocuments: Set<string>;
 	alive: boolean;
@@ -162,6 +168,8 @@ export class LSPClient {
 	private readonly root: string;
 	private readonly command: string[];
 	private readonly timeoutMs: number;
+	private nextDocumentVersion = 0;
+	private startingPromise: Promise<void> | null = null;
 
 	constructor(root: string, command: string[], timeoutMs = 15_000) {
 		this.root = root;
@@ -169,16 +177,33 @@ export class LSPClient {
 		this.timeoutMs = timeoutMs;
 	}
 
-	async start(): Promise<void> {
-		if (this.state) return;
+	async start(signal?: AbortSignal): Promise<void> {
+		if (this.startingPromise) return this.startingPromise;
+		if (this.isAlive()) return;
+		this.startingPromise = this.startOwned(signal).finally(() => {
+			this.startingPromise = null;
+		});
+		return this.startingPromise;
+	}
+
+	private async startOwned(signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
+		if (this.state) await this.stop();
 
 		let stderrBuffer = "";
 		const proc = spawn(this.command[0], this.command.slice(1), {
 			cwd: this.root,
 			stdio: ["pipe", "pipe", "pipe"],
 			shell: false,
+			detached: process.platform !== "win32",
 		});
 
+		const closed = new Promise<void>((resolve) => {
+			proc.once("close", () => resolve());
+		});
+		proc.on("error", () => {
+			/* JSON-RPC/start reports the failure; always observe spawn errors. */
+		});
 		if (!proc.stdin || !proc.stdout || !proc.stderr) {
 			throw new Error(`Failed to spawn LSP server: ${this.command.join(" ")}`);
 		}
@@ -203,13 +228,39 @@ export class LSPClient {
 		const documentVersions = new Map<string, number>();
 		const openDocuments = new Set<string>();
 
+		const publications: LSPClientState["publications"] = new Map();
 		connection.onNotification(
 			"textDocument/publishDiagnostics",
-			(params: { uri: string; diagnostics?: LSPDiagnostic[] }) => {
-				diagnostics.set(
-					uriToNormalizedPath(params.uri),
-					params.diagnostics ?? [],
-				);
+			(params: unknown) => {
+				if (!params || typeof params !== "object") return;
+				const value = params as {
+					uri?: unknown;
+					version?: unknown;
+					diagnostics?: unknown;
+				};
+				if (typeof value.uri !== "string") return;
+				let file: string;
+				try {
+					file = uriToNormalizedPath(value.uri);
+				} catch {
+					return;
+				}
+				if (!openDocuments.has(file)) return;
+				const version = documentVersions.get(file);
+				if (typeof value.version === "number" && value.version !== version)
+					return;
+				const valid =
+					Number.isSafeInteger(value.version) &&
+					Array.isArray(value.diagnostics) &&
+					value.diagnostics.length <= 2000 &&
+					value.diagnostics.every(isDiagnostic);
+				const current = valid ? (value.diagnostics as LSPDiagnostic[]) : [];
+				publications.set(file, {
+					version: valid ? (value.version as number) : null,
+					diagnostics: current,
+					receivedAt: Date.now(),
+				});
+				diagnostics.set(file, current);
 			},
 		);
 
@@ -228,6 +279,17 @@ export class LSPClient {
 			if (this.state) this.state.alive = false;
 		});
 
+		this.state = {
+			connection,
+			process: proc,
+			diagnostics,
+			publications,
+			closed,
+			documentVersions,
+			openDocuments,
+			alive: true,
+			shuttingDown: false,
+		};
 		connection.listen();
 
 		// Initialize
@@ -246,7 +308,7 @@ export class LSPClient {
 							documentSymbol: {},
 							rename: {},
 							hover: {},
-							publishDiagnostics: {},
+							publishDiagnostics: { versionSupport: true },
 						},
 						workspace: {
 							workspaceFolders: true,
@@ -255,130 +317,182 @@ export class LSPClient {
 					},
 				}),
 				this.timeoutMs,
+				signal,
 			);
 		} catch (err) {
-			proc.kill("SIGTERM");
+			await this.stop();
 			throw new Error(
 				`LSP initialize failed for ${this.command.join(" ")}. ${err instanceof Error ? err.message : String(err)} Stderr: ${stderrBuffer.trim() || "(none)"}`,
 			);
 		}
 
 		try {
-			await sendNotificationSafely(connection, "initialized", {});
+			await this.withTimeout(
+				sendNotificationSafely(connection, "initialized", {}),
+				this.timeoutMs,
+				signal,
+			);
 		} catch (error) {
-			proc.kill("SIGTERM");
+			await this.stop();
 			throw new Error(
 				`LSP initialized notification failed for ${this.command.join(" ")}. ${error instanceof Error ? error.message : String(error)} Stderr: ${stderrBuffer.trim() || "(none)"}`,
 			);
 		}
-
-		this.state = {
-			connection,
-			process: proc,
-			diagnostics,
-			documentVersions,
-			openDocuments,
-			alive: true,
-			shuttingDown: false,
-		};
-
-		// Wait a moment for server to be ready
-		await new Promise((r) => setTimeout(r, 300));
 	}
 
+	/** Retain the client until direct close and POSIX group settlement. */
 	async stop(): Promise<void> {
-		if (!this.state) return;
 		if (this.stoppingPromise) return this.stoppingPromise;
-
+		if (!this.state) return;
 		const state = this.state;
-		const { connection, process } = state;
 		state.alive = false;
 		state.shuttingDown = true;
-
+		const kill = (signal: NodeJS.Signals) => {
+			try {
+				if (process.platform !== "win32" && state.process.pid)
+					process.kill(-state.process.pid, signal);
+				else if (
+					state.process.exitCode === null &&
+					state.process.signalCode === null
+				)
+					state.process.kill(signal);
+			} catch {
+				/* No signal result proves settlement; observe close and group below. */
+			}
+		};
 		this.stoppingPromise = (async () => {
-			// Close all open documents before shutting down
-			for (const filePath of state.openDocuments) {
-				if (canWriteToProcess(process)) {
+			try {
+				if (canWriteToProcess(state.process)) {
 					try {
-						await sendNotificationSafely(connection, "textDocument/didClose", {
-							textDocument: { uri: pathToFileURL(filePath).href },
-						});
-					} catch (error) {
-						if (!isIgnorableShutdownError(error)) throw error;
+						await this.withTimeout(
+							sendRequestSafely(state.connection, "shutdown", {}),
+							Math.min(this.timeoutMs, 250),
+						);
+						await this.withTimeout(
+							sendNotificationSafely(state.connection, "exit", {}),
+							100,
+						);
+					} catch {
+						/* Escalate even if shutdown RPC fails or never answers. */
 					}
 				}
-			}
-			state.openDocuments.clear();
-
-			if (canWriteToProcess(process)) {
+			} finally {
 				try {
-					await sendRequestSafely(connection, "shutdown", {});
-				} catch (error) {
-					if (!isIgnorableShutdownError(error)) throw error;
+					state.connection.dispose();
+				} catch {
+					/* Termination still owns cleanup. */
 				}
-
-				if (canWriteToProcess(process)) {
-					try {
-						await sendNotificationSafely(connection, "exit", {});
-					} catch (error) {
-						if (!isIgnorableShutdownError(error)) throw error;
+				kill("SIGTERM");
+				const escalation = setTimeout(() => kill("SIGKILL"), 250);
+				await state.closed;
+				clearTimeout(escalation);
+				if (process.platform !== "win32" && state.process.pid) {
+					kill("SIGKILL");
+					for (;;) {
+						try {
+							process.kill(-state.process.pid, 0);
+							if (
+								process.platform === "linux" &&
+								(await observeLinuxProcessGroup(state.process.pid)) ===
+									"zombie-only"
+							)
+								break;
+						} catch (error) {
+							if ((error as NodeJS.ErrnoException).code === "ESRCH") break;
+						}
+						kill("SIGKILL");
+						await new Promise((resolve) => setTimeout(resolve, 50));
 					}
 				}
 			}
-
-			connection.dispose();
-			if (!process.killed && process.exitCode === null) {
-				process.kill("SIGTERM");
-			}
-
-			// Force kill after timeout
-			setTimeout(() => {
-				if (!process.killed && process.exitCode === null) {
-					process.kill("SIGKILL");
-				}
-			}, 5000);
 		})().finally(() => {
-			if (this.state === state) {
-				this.state = null;
-			}
+			if (this.state === state) this.state = null;
 			this.stoppingPromise = null;
 		});
-
 		return this.stoppingPromise;
 	}
 
 	isAlive(): boolean {
-		return this.state?.alive ?? false;
+		return (this.state?.alive ?? false) && !this.startingPromise;
 	}
 
 	// ── Document sync ──────────────────────────────────────────────────
 
-	async syncFile(filePath: string): Promise<void> {
-		const content = fs.readFileSync(filePath, "utf-8");
-		await this.syncDocumentText(filePath, content);
-	}
-
-	async syncFiles(filePaths: string[]): Promise<void> {
-		for (const filePath of filePaths) {
-			await this.syncFile(filePath);
+	async syncFile(filePath: string, signal?: AbortSignal): Promise<number> {
+		signal?.throwIfAborted();
+		const handle = await fs.promises.open(
+			filePath,
+			fs.constants.O_RDONLY |
+				(fs.constants.O_NOFOLLOW ?? 0) |
+				(fs.constants.O_NONBLOCK ?? 0),
+		);
+		let content: string;
+		try {
+			const before = await handle.stat();
+			if (!before.isFile() || before.size > 4 * 1024 * 1024)
+				throw new Error("LSP input must be a regular file up to 4 MiB");
+			const bytes = Buffer.alloc(before.size + 1);
+			let offset = 0;
+			while (offset < bytes.length) {
+				signal?.throwIfAborted();
+				const result = await handle.read(
+					bytes,
+					offset,
+					bytes.length - offset,
+					offset,
+				);
+				if (!result.bytesRead) break;
+				offset += result.bytesRead;
+			}
+			const after = await handle.stat();
+			if (
+				offset !== before.size ||
+				before.mtimeMs !== after.mtimeMs ||
+				before.size !== after.size
+			)
+				throw new Error("LSP input changed during synchronization");
+			content = bytes.subarray(0, offset).toString("utf8");
+		} finally {
+			await handle.close();
 		}
+		return this.syncDocumentText(filePath, content, signal);
 	}
 
-	async closeDocument(filePath: string): Promise<void> {
+	async syncFiles(
+		filePaths: string[],
+		signal?: AbortSignal,
+	): Promise<Map<string, number>> {
+		const versions = new Map<string, number>();
+		for (const filePath of filePaths)
+			versions.set(
+				normalizePath(filePath),
+				await this.syncFile(filePath, signal),
+			);
+		return versions;
+	}
+
+	async closeDocument(
+		filePath: string,
+		expectedVersion?: number,
+	): Promise<void> {
 		if (!this.state) return;
 		const state = this.state;
 		const normalized = normalizePath(filePath);
-		if (!state.openDocuments.has(normalized)) return;
+		if (
+			!state.openDocuments.has(normalized) ||
+			(expectedVersion !== undefined &&
+				state.documentVersions.get(normalized) !== expectedVersion)
+		)
+			return;
 
 		const uri = pathToFileURL(filePath).href;
 		if (!state.shuttingDown && canWriteToProcess(state.process)) {
 			try {
-				await sendNotificationSafely(
-					state.connection,
-					"textDocument/didClose",
-					{
+				await this.withTimeout(
+					sendNotificationSafely(state.connection, "textDocument/didClose", {
 						textDocument: { uri },
-					},
+					}),
+					Math.min(this.timeoutMs, 250),
 				);
 			} catch (error) {
 				// Only suppress stream/connection errors during active shutdown.
@@ -389,6 +503,7 @@ export class LSPClient {
 		}
 		state.openDocuments.delete(normalized);
 		state.diagnostics.delete(normalized);
+		state.publications.delete(normalized);
 		state.documentVersions.delete(normalized);
 	}
 
@@ -401,57 +516,83 @@ export class LSPClient {
 		return this.state.diagnostics.get(normalizePath(filePath)) ?? [];
 	}
 
+	async waitForCurrentDiagnostics(
+		versions: Map<string, number>,
+		options: { timeoutMs: number; settleMs: number; signal?: AbortSignal },
+	): Promise<Map<string, LSPDiagnostic[]>> {
+		const state = this.state;
+		const deadline = Date.now() + options.timeoutMs;
+		for (;;) {
+			if (!state || state !== this.state || !state.alive || state.shuttingDown)
+				throw new Error("LSP server closed before current diagnostics");
+			const current = new Map<string, LSPDiagnostic[]>();
+			let latest = 0;
+			for (const [file, version] of versions) {
+				const publication = state.publications.get(file);
+				if (
+					publication?.version === version &&
+					Date.now() >= publication.receivedAt + options.settleMs
+				) {
+					current.set(file, publication.diagnostics);
+					latest = Math.max(latest, publication.receivedAt);
+				}
+			}
+			if (
+				current.size === versions.size &&
+				Date.now() >= latest + options.settleMs
+			)
+				return current;
+			if (options.signal?.aborted) {
+				if ((options.signal.reason as Error)?.name === "TimeoutError")
+					return current;
+				options.signal.throwIfAborted();
+			}
+			if (Date.now() >= deadline) return current;
+			await new Promise<void>((resolve) =>
+				setTimeout(resolve, Math.min(10, Math.max(1, deadline - Date.now()))),
+			);
+		}
+	}
+
 	private async syncDocumentText(
 		filePath: string,
 		content: string,
-	): Promise<void> {
-		if (!this.state) throw new Error("LSP client not started");
+		signal?: AbortSignal,
+	): Promise<number> {
 		const state = this.state;
-		if (state.shuttingDown || !canWriteToProcess(state.process)) return;
-
+		if (
+			!state?.alive ||
+			state.shuttingDown ||
+			!canWriteToProcess(state.process)
+		)
+			throw new Error("LSP client not available");
 		const uri = pathToFileURL(filePath).href;
 		const normalized = normalizePath(filePath);
-
-		if (state.openDocuments.has(normalized)) {
-			// Update instead
-			const version = (state.documentVersions.get(normalized) ?? 0) + 1;
-			state.documentVersions.set(normalized, version);
-			try {
-				await sendNotificationSafely(
-					state.connection,
-					"textDocument/didChange",
-					{
-						textDocument: { uri, version },
-						contentChanges: [{ text: content }],
+		const version = ++this.nextDocumentVersion;
+		if (!Number.isSafeInteger(version))
+			throw new Error("LSP document version exhausted");
+		const wasOpen = state.openDocuments.has(normalized);
+		state.documentVersions.set(normalized, version);
+		state.publications.delete(normalized);
+		state.diagnostics.delete(normalized);
+		state.openDocuments.add(normalized);
+		const method = wasOpen ? "textDocument/didChange" : "textDocument/didOpen";
+		const params = wasOpen
+			? { textDocument: { uri, version }, contentChanges: [{ text: content }] }
+			: {
+					textDocument: {
+						uri,
+						version,
+						languageId: this.inferLanguageId(filePath),
+						text: content,
 					},
-				);
-			} catch (error) {
-				// Only suppress stream/connection errors during active shutdown.
-				if (!(state.shuttingDown && isIgnorableShutdownError(error))) {
-					throw error;
-				}
-			}
-			return;
-		}
-
-		state.documentVersions.set(normalized, 1);
-		try {
-			await sendNotificationSafely(state.connection, "textDocument/didOpen", {
-				textDocument: {
-					uri,
-					languageId: this.inferLanguageId(filePath),
-					version: 1,
-					text: content,
-				},
-			});
-			state.openDocuments.add(normalized);
-		} catch (error) {
-			state.documentVersions.delete(normalized);
-			// Only suppress stream/connection errors during active shutdown.
-			if (!(state.shuttingDown && isIgnorableShutdownError(error))) {
-				throw error;
-			}
-		}
+				};
+		await this.withTimeout(
+			sendNotificationSafely(state.connection, method, params),
+			this.timeoutMs,
+			signal,
+		);
+		return version;
 	}
 
 	// ── Navigation ─────────────────────────────────────────────────────
@@ -587,16 +728,28 @@ export class LSPClient {
 	private async withTimeout<T>(
 		promise: Promise<T>,
 		timeoutMs: number,
+		signal?: AbortSignal,
 	): Promise<T> {
-		return Promise.race([
-			promise,
-			new Promise<T>((_, reject) =>
-				setTimeout(
-					() => reject(new Error(`LSP request timeout after ${timeoutMs}ms`)),
-					timeoutMs,
-				),
-			),
-		]);
+		signal?.throwIfAborted();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let abort: (() => void) | undefined;
+		try {
+			return await Promise.race([
+				promise,
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(
+						() => reject(new Error(`LSP request timeout after ${timeoutMs}ms`)),
+						timeoutMs,
+					);
+					abort = () => reject(new Error("LSP operation cancelled"));
+					signal?.addEventListener("abort", abort, { once: true });
+					if (signal?.aborted) abort();
+				}),
+			]);
+		} finally {
+			if (timer) clearTimeout(timer);
+			if (abort) signal?.removeEventListener("abort", abort);
+		}
 	}
 
 	private inferLanguageId(filePath: string): string {
@@ -618,4 +771,26 @@ export class LSPClient {
 		};
 		return map[ext] ?? ext;
 	}
+}
+
+function isDiagnostic(value: unknown): value is LSPDiagnostic {
+	if (!value || typeof value !== "object") return false;
+	const diagnostic = value as LSPDiagnostic;
+	const position = (point: { line: number; character: number } | undefined) =>
+		point &&
+		Number.isSafeInteger(point.line) &&
+		point.line >= 0 &&
+		Number.isSafeInteger(point.character) &&
+		point.character >= 0;
+	return (
+		typeof diagnostic.message === "string" &&
+		diagnostic.message.length <= 16384 &&
+		position(diagnostic.range?.start) === true &&
+		position(diagnostic.range?.end) === true &&
+		(diagnostic.severity === undefined ||
+			[1, 2, 3, 4].includes(diagnostic.severity)) &&
+		(diagnostic.code === undefined ||
+			typeof diagnostic.code === "number" ||
+			typeof diagnostic.code === "string")
+	);
 }

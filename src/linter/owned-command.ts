@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { observeLinuxProcessGroup } from "./linux-process-group.js";
+import { observeLinuxProcessGroup } from "../shared/linux-process-group.js";
 
 const OUTPUT_BYTES = 1024 * 1024;
 const MAX_PROCESSES = 4;

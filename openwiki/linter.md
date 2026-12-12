@@ -100,14 +100,14 @@ Composes two CLI adapters behind one `.go` API adapter. `gofmt -l` checks only t
 
 ### LSP adapter (`src/linter/adapters/lsp.ts`)
 
-Runs LSP diagnostics using cached clients from `src/shared/lsp-service.ts`. Groups files by server+workspace, opens documents, waits for diagnostics to settle (`settleMs`), filters by severity, formats results as `path:line:col [severity] message (code)`, and reports the files actually synchronized through `checkedFiles`.
+Runs LSP diagnostics using owned clients from `src/shared/lsp-service.ts`. Background checks never auto-install servers. The configured timeout covers startup/sync/diagnostics; cancellation and shutdown await actual process cleanup. Each synchronization gets a monotonically increasing document version, including after close/reopen. Only a matching current `publishDiagnostics.version` receipt after synchronization can establish coverage. Quiet-settled empty diagnostics can be clean; absent, stale, versionless or malformed publications are unverified tool errors. Fresh findings and partial successful coverage survive another document failure. Workspace cap omissions are explicit tool errors. Documents close after checks; stderr retains a bounded tail. POSIX cleanup covers the owned process group; Windows descendants remain unverified.
 
 If `config.enabled` is false, returns `clean` with no checked files. Go LSP support resolves to `gopls`, but remains optional because the default Go adapter already runs `gofmt` and `go vet`.
 
 ## Config loading
 
 `src/linter/config-loader.ts`:
-- `loadLinterConfig(directory)` — reads strict JSON from `.pi/linter.config.json`, then `.opencode/linter.config.json`; uses defaults only when neither exists. Selected input must be regular/non-symlink, at most 256 KiB and pass typed field/range validation. Malformed/unreadable config fails explicitly without falling through; failure forces report-only with LSP disabled until correction. Each run uses one selected configuration snapshot. CLI `timeoutMs` applies per command/batch, so a full adapter run can span several such budgets. Configuration failures report no checked files and retain configuration-only pending paths across restore; after correction, only these entries can resolve on an explicit skip. Prior validator failures still require affirmative coverage. These files are parsed with `JSON.parse`, so comments and trailing commas are not accepted.
+- `loadLinterConfig(directory)` — reads strict JSON from `.pi/linter.config.json`, then `.opencode/linter.config.json`; uses defaults only when neither exists. Selected input must be regular/non-symlink, at most 256 KiB and pass typed field/range validation. Malformed/unreadable config fails explicitly without falling through; failure forces report-only with LSP disabled until correction. Each run uses one selected configuration snapshot. CLI `timeoutMs` applies per command/batch, so a full adapter run can span several such budgets. Selected-config checks do not claim atomic no-follow protection against concurrent path replacement on Windows. Configuration failures report no checked files and retain configuration-only pending paths across restore; after correction, only these entries can resolve on an explicit skip. Prior validator failures still require affirmative coverage. These files are parsed with `JSON.parse`, so comments and trailing commas are not accepted.
 - `parseJsoncConfig(configData)` — strips `//` and `/* */` comments and trailing commas for markdownlint config only.
 - `getLinterForFile(filePath, config)` — looks up linter definition by file extension.
 - `loadMarkdownlintConfig(directory)` — loads `.markdownlint.jsonc`/`.json` and merges over `DEFAULT_MARKDOWNLINT_CONFIG`.
@@ -208,7 +208,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 - **Go module not found**: `go vet ./...` runs from the modified file's directory when no parent `go.mod` exists, so the resulting module error is surfaced rather than silently skipped.
 - **Unsupported extension**: Files not routed to an extension adapter or completed LSP check appear in `skippedFiles` and are excluded from the checked count.
 - **Biome wrong cwd**: If Biome is not run from its config directory, it may fail or produce no results. The adapter groups files by execution cwd to handle this.
-- **LSP diagnostics not settling**: If `settleMs` is too low, diagnostics may be incomplete. Default is 500ms.
+- **LSP unverified**: Missing server/current versioned publication, timeout, cancellation or workspace cap retains failed coverage. Servers omitting diagnostic versions cannot establish clean; LSP remains optional and disabled by default. `settleMs` is a quiet period after current evidence, not proof from elapsed time alone.
 - **Duplicate commands**: If Pi loads both this package and old local extension files, commands appear twice. Disable old local extensions.
 - **Sidecar full recovery blocked**: In parent runtime, `/post-turn-linter-report full` requires `--ack-context-cost`. Sub-agent runtime (detected via env vars or explicit `runtimeMode`) can recover full without ack.
 
@@ -226,7 +226,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 | `src/linter/index.ts` | Extension registration entry point |
 | `src/linter/orchestrator.ts` | Central state machine: lifecycle, events, commands, state |
 | `src/linter/pipeline.ts` | Adapter orchestration and execution |
-| `src/linter/linux-process-group.ts` | Bounded Linux state observation; zombie-only groups have no executable members |
+| `src/shared/linux-process-group.ts` | Bounded Linux state observation; zombie-only groups have no executable members |
 | `src/linter/owned-command.ts` | Bounded cancellable CLI ownership, settlement and quarantine |
 | `src/linter/config-loader.ts`, `config-validation.ts` | Bounded strict-JSON linter config and separate Markdownlint JSONC parsing |
 | `src/linter/overflow-ledger.ts`, `overflow-queue.ts`, `queue-storage.ts` | Root-bound persistent obligations, streamed recovery and private retirement |

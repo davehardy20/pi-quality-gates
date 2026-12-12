@@ -7,6 +7,7 @@ import {
 	groupFilesByServerAndWorkspace,
 } from "../../shared/lsp-utils.js";
 import { normalizeAndSortPaths } from "../../shared/path-utils.js";
+import { mergeValidationOutcomes } from "../outcome-merger.js";
 import type { LspDiagnosticsConfig, ValidationOutcome } from "../types.js";
 import type { LinterAdapter } from "./types.js";
 
@@ -112,7 +113,9 @@ export async function runQueuedLspChecks(
 		};
 	}
 
-	const eligibleFiles = filterLspEligibleFiles(filePaths, config.extensions);
+	const eligibleFiles = normalizeAndSortPaths(
+		filterLspEligibleFiles(filePaths, config.extensions),
+	);
 	if (eligibleFiles.length === 0) {
 		return {
 			kind: "clean",
@@ -130,146 +133,130 @@ export async function runQueuedLspChecks(
 	for (const files of grouped.values()) {
 		signal?.throwIfAborted();
 		const filesToSync = files
-			.slice(0, maxFiles)
-			.sort((a, b) => a.localeCompare(b));
-
+			.slice()
+			.sort((a, b) => a.localeCompare(b))
+			.slice(0, maxFiles);
+		const omitted = files.filter((file) => !filesToSync.includes(file));
+		if (omitted.length)
+			outcomes.push(
+				lspError(
+					omitted,
+					"workspace file cap exceeded; remaining LSP coverage unverified",
+				),
+			);
+		const deadline = AbortSignal.timeout(config.timeoutMs ?? 15_000);
+		const operationSignal = signal
+			? AbortSignal.any([signal, deadline])
+			: deadline;
+		const expiresAt = Date.now() + (config.timeoutMs ?? 15_000);
+		let client: Awaited<ReturnType<typeof getLspClient>> = null;
+		let versions: Map<string, number> | undefined;
 		try {
-			const client = await deps.getLspClient(filesToSync[0], ctx);
-			if (!client) continue;
-
-			signal?.throwIfAborted();
-			await client.syncFiles(filesToSync);
-			await client.waitForDiagnostics(config.settleMs ?? 500);
-			signal?.throwIfAborted();
-
-			const reportLines: string[] = [];
-			const affectedFiles: string[] = [];
-
-			for (const filePath of filesToSync) {
-				const diagnostics = client.getCachedDiagnostics(filePath);
+			client = await deps.getLspClient(filesToSync[0], ctx, {
+				timeoutMs: config.timeoutMs ?? 15_000,
+				signal: operationSignal,
+				allowInstall: false,
+			});
+			if (!client)
+				throw new Error(
+					"configured language server unavailable or failed to start",
+				);
+			operationSignal.throwIfAborted();
+			versions = await client.syncFiles(filesToSync, operationSignal);
+			const current = await client.waitForCurrentDiagnostics(versions, {
+				timeoutMs: Math.max(0, expiresAt - Date.now()),
+				settleMs: config.settleMs ?? 500,
+				signal: operationSignal,
+			});
+			const report: string[] = [];
+			const cleanFiles: string[] = [];
+			const findingFiles: string[] = [];
+			const missing: string[] = [];
+			for (const file of filesToSync) {
+				const diagnostics = current.get(file);
+				if (!diagnostics) {
+					missing.push(file);
+					continue;
+				}
 				const filtered = diagnostics.filter((diagnostic) =>
 					severityAtLeast(diagnostic, resolveMinSeverity(config.minSeverity)),
 				);
-
-				if (filtered.length === 0) continue;
-
-				affectedFiles.push(filePath);
-				for (const diagnostic of filtered) {
-					reportLines.push(formatLspDiagnostic(filePath, diagnostic));
+				if (filtered.length) {
+					findingFiles.push(file);
+					report.push(
+						...filtered.map((diagnostic) =>
+							formatLspDiagnostic(file, diagnostic),
+						),
+					);
+				} else cleanFiles.push(file);
+			}
+			if (missing.length)
+				outcomes.push(
+					lspError(
+						missing,
+						operationSignal.aborted &&
+							operationSignal.reason instanceof Error &&
+							operationSignal.reason.name === "TimeoutError"
+							? "LSP deadline exceeded before current versioned diagnostic publication; coverage unverified"
+							: "no current versioned diagnostic publication; coverage unverified",
+					),
+				);
+			outcomes.push({
+				kind: findingFiles.length ? "findings" : "clean",
+				report: report.join("\n"),
+				affectedFiles: findingFiles,
+				findingFiles,
+				validationScope: { files: filesToSync, projectRoots: [] },
+				checkedFiles: [...cleanFiles, ...findingFiles],
+				cleanFiles,
+				signature: JSON.stringify({ versions: [...versions], report }),
+			});
+		} catch (error) {
+			outcomes.push(
+				lspError(
+					filesToSync,
+					error instanceof Error ? error.message : String(error),
+				),
+			);
+		} finally {
+			if (client) {
+				// A failed synchronization may already have opened earlier documents.
+				// Without a complete version map, stop the client to settle them all.
+				if (operationSignal.aborted || !versions) await client.stop();
+				else if (versions) {
+					try {
+						for (const [file, version] of versions)
+							await client.closeDocument(file, version);
+					} catch {
+						await client.stop();
+					}
 				}
 			}
-
-			if (reportLines.length > 0) {
-				outcomes.push({
-					kind: "findings",
-					report: reportLines.join("\n"),
-					affectedFiles: normalizeAndSortPaths(affectedFiles),
-					signature: JSON.stringify({
-						files: filesToSync,
-						lines: reportLines,
-					}),
-					checkedFiles: filesToSync,
-				});
-			} else {
-				outcomes.push({
-					kind: "clean",
-					report: "",
-					affectedFiles: [],
-					signature: JSON.stringify({ files: filesToSync, clean: true }),
-					checkedFiles: filesToSync,
-				});
-			}
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			outcomes.push({
-				kind: "tool-error",
-				hasToolErrors: true,
-				toolErrorFiles: filesToSync,
-				report: `LSP error: ${message}`,
-				affectedFiles: [],
-				signature: JSON.stringify({ error: message }),
-				checkedFiles: [],
-			});
 		}
 	}
-
-	return mergeLspOutcomes(outcomes);
-}
-
-function mergeLspOutcomes(outcomes: ValidationOutcome[]): ValidationOutcome {
-	if (outcomes.length === 0) {
-		return {
-			kind: "clean",
-			report: "",
-			affectedFiles: [],
-			signature: JSON.stringify({ lsp: "no-servers" }),
-			checkedFiles: [],
-		};
-	}
-
-	const findings = outcomes.filter((outcome) => outcome.kind === "findings");
-	const toolErrors = outcomes.filter(
-		(outcome) => outcome.kind === "tool-error",
-	);
-	const errorMetadata = toolErrors.length
-		? {
-				hasToolErrors: true,
-				toolErrorFiles: normalizeAndSortPaths(
-					toolErrors.flatMap((outcome) => outcome.toolErrorFiles ?? []),
-				),
-			}
-		: {};
-	const checkedFiles = normalizeAndSortPaths(
-		outcomes.flatMap((outcome) => outcome.checkedFiles ?? []),
-	);
-
-	if (findings.length > 0) {
-		return {
-			...errorMetadata,
-			kind: "findings",
-			report: [...findings, ...toolErrors]
-				.map((outcome) => outcome.report)
-				.join("\n\n"),
-			affectedFiles: normalizeAndSortPaths(
-				findings.flatMap((outcome) => outcome.affectedFiles),
-			),
-			signature: buildLspCombinedSignature(outcomes),
-			checkedFiles,
-		};
-	}
-
-	if (toolErrors.length > 0) {
-		return {
-			...errorMetadata,
-			kind: "tool-error",
-			report: toolErrors.map((outcome) => outcome.report).join("\n\n"),
-			affectedFiles: [],
-			signature: buildLspCombinedSignature(outcomes),
-			checkedFiles,
-		};
-	}
-
 	return {
-		kind: "clean",
-		report: "",
-		affectedFiles: [],
-		signature: buildLspCombinedSignature(outcomes),
-		checkedFiles,
+		...mergeValidationOutcomes({
+			reportMode: "report-only",
+			results: outcomes,
+		}),
+		checkedFiles: [
+			...new Set(outcomes.flatMap((outcome) => outcome.checkedFiles ?? [])),
+		].sort(),
 	};
 }
 
-function buildLspCombinedSignature(results: ValidationOutcome[]): string {
-	return JSON.stringify(
-		results
-			.map((result) => ({
-				kind: result.kind,
-				signature: result.signature,
-			}))
-			.sort((a, b) => {
-				if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
-				return a.signature.localeCompare(b.signature);
-			}),
-	);
+function lspError(files: string[], message: string): ValidationOutcome {
+	return {
+		kind: "tool-error",
+		hasToolErrors: true,
+		validationScope: { files, projectRoots: [] },
+		toolErrorFiles: files,
+		cleanFiles: [],
+		checkedFiles: [],
+		affectedFiles: [],
+		report: `LSP error: ${message}`,
+		signature: JSON.stringify({ files, error: message }),
+	};
 }
 
 export const __test__ = {

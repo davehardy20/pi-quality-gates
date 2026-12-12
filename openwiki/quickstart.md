@@ -86,11 +86,13 @@ Key fields (source: `src/linter/types.ts`, `src/linter/config-loader.ts`):
 | `reportMode` | `"auto-follow-up"` | `"report-only"` or `"auto-follow-up"` (auto-triggers fix turn) |
 | `runtimeMode` | `"auto"` | `"auto"`/`"parent"`/`"sub-agent"` — controls sidecar full-recovery behaviour |
 | `lsp.enabled` | `false` | Enable LSP diagnostics |
-| `lsp.settleMs` | 500 | Wait time for LSP diagnostics to settle |
+| `lsp.settleMs` | 500 | Quiet period after current versioned diagnostics (0–30,000 ms) |
+| `lsp.timeoutMs` | 15000 | Startup/sync/diagnostic deadline (1–600,000 ms); cleanup remains owned |
+| `lsp.maxFilesPerWorkspace` | 100 | Checked chunk cap (1–1,000); omissions remain unverified |
 | `lsp.minSeverity` | `"warning"` | Minimum severity to report (1=error…4=hint) |
 | `linters` | see DEFAULT_CONFIG | Map of file extension → linter definition |
 
-If no config file exists, `DEFAULT_CONFIG` from `src/linter/config-loader.ts` is used.
+If no config file exists, `DEFAULT_CONFIG` from `src/linter/config-loader.ts` is used. The selected file is strict JSON, regular/non-symlink and at most 256 KiB. Invalid fields, enums, string booleans and out-of-range values produce an explicit error with report-only behavior and LSP disabled; correction is checked on the next run. `cooldownMs` accepts integers 0–3,600,000, CLI `timeoutMs` 1–600,000, and at most 256 extension/linter definitions are accepted. API linters are limited to supported Markdownlint/Go definitions. Markdownlint JSONC remains a separate format.
 
 Default linter assignments: `.md` → markdownlint, `.ts/.tsx/.js/.jsx/.mjs/.cjs` → Biome, `.py/.pyi` → Ruff, `.go` → `gofmt -l` plus module-scoped `go vet ./...`, `.c/.cpp/.cc/.h/.hpp` → cppcheck (with `--suppress=missingIncludeSystem --suppress=checkersReport` — cppcheck runs without system include paths, so unsuppressed `#include <...>` lines are false positives that would latch the lint findings state), `.tf/.tfvars` → tflint, `.rs` → cargo clippy. Files without an extension adapter or completed LSP check are reported as skipped rather than counted as checked.
 
@@ -104,7 +106,7 @@ PR reviewer config (`src/pr-gate/pr-review-config.ts`): model, `timeoutMs: 45 * 
 
 ### LSP server config
 
-LSP server mappings live in `~/.pi/lsp-config.yaml`. See `src/shared/lsp-server-resolver.ts` for built-in server definitions and override format.
+Optional background LSP validation uses installed servers only. Current versioned diagnostic publications are required; missing or versionless evidence remains unverified. LSP server mappings live in `~/.pi/lsp-config.yaml`. See `src/shared/lsp-server-resolver.ts` for built-in server definitions and override format.
 
 ## Build and test
 
