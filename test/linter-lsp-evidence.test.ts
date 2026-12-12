@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runQueuedLspChecks } from "../src/linter/adapters/lsp.js";
+import { createLinterPipeline } from "../src/linter/pipeline.js";
 import { LSPClient } from "../src/shared/lsp-client.js";
 import type { LspServiceContext } from "../src/shared/lsp-service.js";
 
@@ -174,6 +175,69 @@ describe("current versioned LSP evidence over real JSON-RPC", () => {
 			expect(() => process.kill(f.events()[0].pid, 0)).toThrow();
 		},
 	);
+
+	it.each(["finding", "partial"])(
+		"preserves real LSP %s metadata through pipeline composition",
+		async (mode) => {
+			const f = fixture(mode);
+			const files = [f.file];
+			const second = join(f.root, "b.ts");
+			if (mode === "partial") {
+				writeFileSync(second, "const b=1;\n");
+				files.push(second);
+			}
+			await f.client.start();
+			const pipeline = createLinterPipeline({
+				cwd: f.root,
+				loadConfig: () => ({ linters: {}, reportMode: "report-only" as const }),
+				adapters: [
+					{
+						name: "real LSP",
+						key: "lsp",
+						run: (filePaths, cwd, signal) =>
+							runQueuedLspChecks(
+								{
+									filePaths,
+									cwd,
+									ctx,
+									signal,
+									config: { enabled: true, timeoutMs: 500, settleMs: 5 },
+								},
+								{ getLspClient: async () => f.client },
+							),
+					},
+				],
+			});
+			const outcome = await pipeline.runChecks(files);
+			expect(outcome.kind).toBe("findings");
+			expect(outcome.affectedFiles).toEqual([f.file]);
+			expect(outcome.findingFiles).toEqual([f.file]);
+			expect(outcome.checkedFiles).toEqual([f.file]);
+			expect(outcome.cleanFiles).toEqual([]);
+			expect(outcome.validationScope?.files).toEqual(files);
+			expect(outcome.toolErrorFiles ?? []).toEqual(
+				mode === "partial" ? [second] : [],
+			);
+			expect(outcome.report).toContain("current problem");
+		},
+	);
+	it("normalizes and deduplicates paths before versioned publication lookup", async () => {
+		const f = fixture("empty");
+		await f.client.start();
+		const outcome = await runQueuedLspChecks(
+			{
+				filePaths: [`${f.root}//./a.ts`, f.file],
+				cwd: f.root,
+				ctx,
+				config: { enabled: true, timeoutMs: 500, settleMs: 5 },
+			},
+			{ getLspClient: async () => f.client },
+		);
+		expect(outcome.kind).toBe("clean");
+		expect(outcome.checkedFiles).toEqual([f.file]);
+		expect(outcome.cleanFiles).toEqual([f.file]);
+		expect(outcome.validationScope?.files).toEqual([f.file]);
+	});
 
 	it("never reuses a delayed publication after close/reopen", async () => {
 		const f = fixture("delayed-old");

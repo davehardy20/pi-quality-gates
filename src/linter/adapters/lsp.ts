@@ -6,6 +6,7 @@ import {
 	filterLspEligibleFiles,
 	groupFilesByServerAndWorkspace,
 } from "../../shared/lsp-utils.js";
+import { normalizeAndSortPaths } from "../../shared/path-utils.js";
 import { mergeValidationOutcomes } from "../outcome-merger.js";
 import type { LspDiagnosticsConfig, ValidationOutcome } from "../types.js";
 import type { LinterAdapter } from "./types.js";
@@ -112,7 +113,9 @@ export async function runQueuedLspChecks(
 		};
 	}
 
-	const eligibleFiles = filterLspEligibleFiles(filePaths, config.extensions);
+	const eligibleFiles = normalizeAndSortPaths(
+		filterLspEligibleFiles(filePaths, config.extensions),
+	);
 	if (eligibleFiles.length === 0) {
 		return {
 			kind: "clean",
@@ -203,6 +206,7 @@ export async function runQueuedLspChecks(
 				report: report.join("\n"),
 				affectedFiles: findingFiles,
 				findingFiles,
+				validationScope: { files: filesToSync, projectRoots: [] },
 				checkedFiles: [...cleanFiles, ...findingFiles],
 				cleanFiles,
 				signature: JSON.stringify({ versions: [...versions], report }),
@@ -245,6 +249,7 @@ function lspError(files: string[], message: string): ValidationOutcome {
 	return {
 		kind: "tool-error",
 		hasToolErrors: true,
+		validationScope: { files, projectRoots: [] },
 		toolErrorFiles: files,
 		cleanFiles: [],
 		checkedFiles: [],
