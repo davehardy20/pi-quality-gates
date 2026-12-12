@@ -1,6 +1,8 @@
 import {
+	type BigIntStats,
 	chmodSync,
 	existsSync,
+	promises as fs,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -47,6 +49,63 @@ afterEach(() => {
 });
 
 describe("owner toolchain configuration", () => {
+	it.each([0n, 1, -1])(
+		"refuses zero or non-bigint directory identity: %s",
+		async (inode) => {
+			const f = fixture();
+			const outside = fixture();
+			const fileSystem = {
+				stat: async (path: string): Promise<BigIntStats> =>
+					Object.assign(
+						Object.create(
+							Object.getPrototypeOf(await fs.stat(path, { bigint: true })),
+						),
+						await fs.stat(path, { bigint: true }),
+						{ ino: inode },
+					),
+				lstat: (path: string) => fs.lstat(path, { bigint: true }),
+				readlink: (path: string) => fs.readlink(path),
+			};
+			expect(
+				await biomeTest.admitHostPath(outside.command, f.root, fileSystem),
+			).toBe(false);
+		},
+	);
+	it.each([false, true])(
+		"uses signed inode identities without losing project-alias rejection: %s",
+		async (projectAlias) => {
+			const f = fixture();
+			const outside = fixture();
+			const owner = await fs.stat(f.root, { bigint: true });
+			const negative = (value: bigint) => (value > 0n ? -value : value);
+			let observations = 0;
+			const signed = (path: string, stats: BigIntStats): BigIntStats => {
+				observations++;
+				return Object.assign(
+					Object.create(Object.getPrototypeOf(stats)),
+					stats,
+					{
+						ino:
+							projectAlias && path === outside.root
+								? negative(owner.ino)
+								: negative(stats.ino),
+						dev: projectAlias && path === outside.root ? owner.dev : stats.dev,
+					},
+				);
+			};
+			const fileSystem = {
+				stat: async (path: string) =>
+					signed(path, await fs.stat(path, { bigint: true })),
+				lstat: async (path: string) =>
+					signed(path, await fs.lstat(path, { bigint: true })),
+				readlink: (path: string) => fs.readlink(path),
+			};
+			expect(
+				await biomeTest.admitHostPath(outside.command, f.root, fileSystem),
+			).toBe(!projectAlias);
+			expect(observations).toBeGreaterThan(1);
+		},
+	);
 	it("bounds provenance traversal and rejects missing chains", async () => {
 		const f = fixture();
 		const outside = fixture();

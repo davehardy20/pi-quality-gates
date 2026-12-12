@@ -188,9 +188,20 @@ async function hostBiome(
  * Package-local adaptation of safe-tools' bounded executable provenance walk.
  * Every link/component is admitted before following it, including raw '..'.
  */
+interface HostPathFileSystem {
+	stat(path: string): Promise<BigIntStats>;
+	lstat(path: string): Promise<BigIntStats>;
+	readlink(path: string): Promise<string>;
+}
+const HOST_PATH_FILE_SYSTEM: HostPathFileSystem = {
+	stat: (path) => fs.stat(path, { bigint: true }),
+	lstat: (path) => fs.lstat(path, { bigint: true }),
+	readlink: (path) => fs.readlink(path),
+};
 async function admitHostPath(
 	candidate: string,
 	projectRoot: string,
+	fileSystem: HostPathFileSystem = HOST_PATH_FILE_SYSTEM,
 ): Promise<boolean> {
 	const separators = process.platform === "win32" ? /[\\/]/ : /\//;
 	const logical = resolve(candidate);
@@ -210,15 +221,19 @@ async function admitHostPath(
 	let components = 0;
 	let symlinks = 0;
 	const directoryIdentity = (stats: BigIntStats) =>
-		stats.isDirectory() && stats.dev >= 0n && stats.ino > 0n;
+		stats.isDirectory() &&
+		typeof stats.dev === "bigint" &&
+		stats.dev >= 0n &&
+		typeof stats.ino === "bigint" &&
+		stats.ino !== 0n;
 	try {
-		const workspace = await fs.stat(projectRoot, { bigint: true });
+		const workspace = await fileSystem.stat(projectRoot);
 		if (!directoryIdentity(workspace)) return false;
 		const controlledDirectory = async (
 			directory: string,
 			stats?: BigIntStats,
 		) => {
-			const observed = stats ?? (await fs.stat(directory, { bigint: true }));
+			const observed = stats ?? (await fileSystem.stat(directory));
 			return (
 				!directoryIdentity(observed) ||
 				(observed.dev === workspace.dev && observed.ino === workspace.ino)
@@ -238,10 +253,10 @@ async function admitHostPath(
 			}
 			const next = join(resolved, component);
 			if (forbidden(next)) return false;
-			const stats = await fs.lstat(next, { bigint: true });
+			const stats = await fileSystem.lstat(next);
 			if (stats.isSymbolicLink()) {
 				if (++symlinks > 40) return false;
-				const target = await fs.readlink(next);
+				const target = await fileSystem.readlink(next);
 				const absolute = isAbsolute(target);
 				if (absolute) {
 					resolved = parse(target).root;
