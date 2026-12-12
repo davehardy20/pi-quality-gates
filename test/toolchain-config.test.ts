@@ -50,6 +50,75 @@ afterEach(() => {
 });
 
 describe("owner toolchain configuration", () => {
+	it.each(["path", "shared", "override"])(
+		"rejects raw symlink-plus-parent PATH traversal during probe and check: %s",
+		async (source) => {
+			const f = fixture();
+			const outside = fixture();
+			const cwd = join(f.root, "sub");
+			mkdirSync(cwd);
+			const projectBin = join(f.root, "bin");
+			mkdirSync(projectBin);
+			const marker = join(f.root, "project-bash-executed");
+			const bash = join(projectBin, "bash");
+			writeFileSync(
+				bash,
+				`#!/bin/sh\nprintf called > '${marker}'\nprintf 'Version: 2.6.10\\n'\n`,
+			);
+			chmodSync(bash, 0o755);
+			mkdirSync(join(outside.root, "bin"));
+			symlinkSync(cwd, join(outside.root, "route"), "dir");
+			const rawPath = `${outside.root}/route/../bin`;
+			expect(realpathSync.native(rawPath)).toBe(projectBin);
+			const hostBin = join(outside.root, "host");
+			mkdirSync(hostBin);
+			const wrapper = join(hostBin, "biome");
+			const observed = join(outside.root, "observed");
+			writeFileSync(
+				wrapper,
+				`#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> '${observed}'\nif [ "$1" = '--version' ]; then printf 'Version: 2.6.10\\n'; else printf 'Checked 1 file in 1ms. No fixes applied.\\n'; fi\n`,
+			);
+			chmodSync(wrapper, 0o755);
+			const configPath =
+				source === "path" ? join(f.root, "absent.json") : f.configPath;
+			if (source !== "path")
+				writeFileSync(
+					configPath,
+					JSON.stringify({
+						schemaVersion: 1,
+						biome: {
+							sharedCommand: wrapper,
+							baselineVersion: "2.6.10",
+							...(source === "override" ? { overrideCommand: wrapper } : {}),
+						},
+					}),
+				);
+			const file = join(cwd, "index.ts");
+			writeFileSync(file, "export const value = 1;\n");
+			const previous = process.env.PATH;
+			try {
+				process.env.PATH = [rawPath, hostBin, "/bin"].join(delimiter);
+				const result = await cliTest.executeCliCommand(
+					[file],
+					{ type: "cli", command: "biome", args: ["check"], name: "Biome" },
+					1000,
+					cwd,
+					false,
+					undefined,
+					undefined,
+					configPath,
+				);
+				expect(existsSync(marker)).toBe(false);
+				expect(result.kind).toBe("clean");
+				expect(readFileSync(observed, "utf8").trim().split("\n")).toEqual([
+					"--version",
+					"check",
+				]);
+			} finally {
+				process.env.PATH = previous;
+			}
+		},
+	);
 	it("does not activate inherited shell tracing during probes or checks", async () => {
 		const f = fixture();
 		const outside = fixture();

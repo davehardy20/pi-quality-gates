@@ -136,10 +136,8 @@ async function hostBiome(
 	if (!selected) {
 		for (const directory of (process.env.PATH ?? "").split(delimiter)) {
 			if (!directory || !isAbsolute(directory)) continue;
-			const candidate = join(
-				directory,
-				process.platform === "win32" ? "biome.exe" : "biome",
-			);
+			// Preserve raw symlink/.. semantics until provenance has been checked.
+			const candidate = `${directory}${sep}${process.platform === "win32" ? "biome.exe" : "biome"}`;
 			try {
 				await fs.access(candidate, constants.X_OK);
 				if (!(await admitHostPath(candidate, checkedRoot))) continue;
@@ -226,7 +224,9 @@ async function admitHostPath(
 	fileSystem: HostPathFileSystem = HOST_PATH_FILE_SYSTEM,
 ): Promise<boolean> {
 	const separators = process.platform === "win32" ? /[\\/]/ : /\//;
-	const logical = resolve(candidate);
+	if (!isAbsolute(candidate)) return false;
+	// The kernel follows preceding links before '..'; resolve() would erase them.
+	const logical = candidate;
 	const forbidden = (target: string) =>
 		target === projectRoot ||
 		contains(projectRoot, target) ||
