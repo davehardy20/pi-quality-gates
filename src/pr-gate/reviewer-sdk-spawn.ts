@@ -295,7 +295,10 @@ export function createSdkReviewerLauncher(
 				const sdkMetadata = metadata(sdkRoot);
 				if (
 					sdkMetadata.name !== "@earendil-works/pi-coding-agent" ||
-					!["1.3.0", "1.7.0", "1.9.0", "1.9.1"].includes(sdkMetadata.version)
+					!["1.3.0", "1.7.0", "1.9.0", "1.9.1", "1.10.0"].includes(
+						sdkMetadata.version,
+					) ||
+					(evaluating && sdkMetadata.version === "1.10.0")
 				)
 					fail();
 				const sdkVersion: SdkObservedStartupIdentity["sdkVersion"] =

@@ -116,7 +116,7 @@ been retired in favour of explicit `/pr-review` and governed Seeds closeout
 review requests. `/pr-review` prepares a PR diff and runs the configured
 reviewer bridge to produce the `## Review Report`, stamping a PASS token before
 publishing. The default host bridge runs a fixed SDK worker against Pi 1.3.0,
-1.7.0, 1.9.0 or 1.9.1 with explicit in-memory settings, sessions and resources,
+1.7.0, 1.9.0, 1.9.1 or 1.10.0 with explicit in-memory settings, sessions and resources,
 rather than starting the ambient Pi CLI and discovered global extensions. The
 selected provider's resolved credential travels over private IPC, never arguments,
 environment or files. Set
@@ -125,7 +125,7 @@ orchestrate `verifier`/`pr-review` child when a trusted execution-deadline
 adapter is available (no container is involved on either bridge).
 There is no separate reviewer config file; PR review uses built-in diff limits
 and the reviewer tool policy. The SDK entry requires the trusted installed
-Pi 1.3.0, 1.7.0, 1.9.0 or 1.9.1 runtime and user-scoped safe validation tools.
+Pi 1.3.0, 1.7.0, 1.9.0, 1.9.1 or 1.10.0 runtime and user-scoped safe validation tools.
 It supports
 builtin HTTPS providers and refuses unsupported SDK versions, missing tools or custom native
 provider implementations rather than falling back to the CLI. OAuth access tokens
@@ -311,9 +311,11 @@ npm run build
 ## Dependency compatibility
 
 Node.js 22.19 or newer is required. Development SDK packages are pinned to the
-Pi 1.7.0 API. The reviewer admits exact SDK versions 1.3.0, 1.7.0, 1.9.0 and
-1.9.1; other versions, including 1.8.0 and untested future patches such as 1.9.2,
-remain unsupported. This does not update the globally installed Pi runtime.
+Pi 1.7.0 API. The reviewer admits exact SDK versions 1.3.0, 1.7.0, 1.9.0,
+1.9.1 and 1.10.0; other versions, including 1.8.0, 1.9.2 and 1.10.1, remain
+unsupported. This does not update the globally installed Pi runtime. Pi 1.10.0
+admission covers the reviewer only; the evaluation harness remains unsupported
+on that version until its own installed-SDK contract is validated.
 
 To check a trusted SDK installation in isolation, run:
 
@@ -325,7 +327,7 @@ This optional contract uses the actual SDK and reviewer worker with fabricated
 credentials and simulated provider responses. It checks authentication,
 completion, the exact restricted tool set, rejected execution outside the review
 checkout, and exclusion of ambient extensions/context. It makes no live provider
-request and stamps no review token. After upgrading directly to Pi 1.9.1 and
+request and stamps no review token. After upgrading directly to Pi 1.10.0 and
 fully restarting Pi, run `/pr-review` to confirm a live review with your provider
 and installed safe tools. General extension compatibility needs separate smoke
 testing.
