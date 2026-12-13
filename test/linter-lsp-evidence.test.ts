@@ -48,10 +48,11 @@ function receive(value){
   if(mode==='crash')process.exit(2);
   if(mode==='none'||mode==='hang-stop')return;
   if(mode==='partial'&&doc.uri.endsWith('/b.ts'))return;
-  const diagnostics=mode==='finding'||mode==='partial'?[{message:'current problem',severity:1,range:{start:{line:0,character:0},end:{line:0,character:1}}}]:mode==='malformed'?[{}]:[];
+  const diagnostics=mode==='finding'||mode==='partial'||mode==='versionless-finding'?[{message:'current problem',severity:1,range:{start:{line:0,character:0},end:{line:0,character:1}}}]:mode==='malformed'?[{}]:[];
   const publication={jsonrpc:'2.0',method:'textDocument/publishDiagnostics',params:{uri:doc.uri,version:doc.version,diagnostics}};
   if(mode==='stale')publication.params.version--;
-  if(mode==='versionless')delete publication.params.version;
+  if(mode==='versionless'||mode==='versionless-finding')delete publication.params.version;
+  if(mode==='invalid-version')publication.params.version='1';
   if(mode==='delayed-old'){if(opened===1)setTimeout(()=>send(publication),60);return;}
   send(publication);
   if(mode==='out-of-order')setTimeout(()=>send({...publication,params:{...publication.params,version:doc.version-1}}),5);
@@ -100,16 +101,33 @@ async function check(
 	return { ...f, outcome };
 }
 describe("current versioned LSP evidence over real JSON-RPC", () => {
-	it.each(["none", "stale", "versionless", "malformed"])(
-		"reports %s publication as unverified",
-		async (mode) => {
-			const { outcome, file } = await check(mode);
-			expect(outcome.kind).toBe("tool-error");
-			expect(outcome.cleanFiles).toEqual([]);
-			expect(outcome.toolErrorFiles).toEqual([file]);
-			expect(outcome.checkedFiles).toEqual([]);
-		},
-	);
+	it.each([
+		"none",
+		"stale",
+		"versionless",
+		"versionless-finding",
+		"invalid-version",
+		"malformed",
+	])("reports %s publication as unverified", async (mode) => {
+		const { outcome, file } = await check(mode);
+		expect(outcome.kind).toBe("tool-error");
+		expect(outcome.cleanFiles).toEqual([]);
+		expect(outcome.toolErrorFiles).toEqual([file]);
+		expect(outcome.checkedFiles).toEqual([]);
+	});
+	it("retains versionless findings for display without claiming current evidence", async () => {
+		const f = fixture("versionless-finding");
+		await f.client.start();
+		const versions = await f.client.syncFiles([f.file]);
+		const current = await f.client.waitForCurrentDiagnostics(versions, {
+			timeoutMs: 100,
+			settleMs: 0,
+		});
+		expect(current.size).toBe(0);
+		expect(f.client.getCachedDiagnostics(f.file)).toEqual([
+			expect.objectContaining({ message: "current problem", severity: 1 }),
+		]);
+	});
 	it.each(["empty", "out-of-order"])(
 		"accepts current empty publication with %s ordering",
 		async (mode) => {
