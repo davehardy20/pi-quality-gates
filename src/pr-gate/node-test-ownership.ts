@@ -95,10 +95,10 @@ export function createNodeTestOwnership(
 		let tokens: string[];
 		try {
 			tokens = literalNodeScriptTokens(script);
-		} catch {
+		} catch (error) {
 			if (
-				/^\s*node(?:\.exe)?\s/.test(script) &&
-				/\s--test(?:\s|$)/.test(script)
+				error instanceof LiteralNodeScriptError &&
+				isDirectNodeTestInvocation(error.tokens)
 			)
 				blockedReason =
 					"Unsupported literal Node test declaration; required ownership is unresolved.";
@@ -198,14 +198,54 @@ export function createNodeTestOwnership(
 	};
 }
 
+class LiteralNodeScriptError extends Error {
+	constructor(
+		message: string,
+		readonly tokens: string[],
+	) {
+		super(message);
+	}
+}
+
+/** Inspect only the literal prefix before unsupported grammar, never program argv. */
+function isDirectNodeTestInvocation(tokens: string[]): boolean {
+	if (!/^node(?:\.exe)?$/.test(path.basename(tokens[0] ?? ""))) return false;
+	for (let index = 1; index < tokens.length; index++) {
+		const token = tokens[index];
+		if (token === "--test") return true;
+		if (token === "--import") {
+			index++;
+			continue;
+		}
+		if (token === "--" || !token.startsWith("-")) return false;
+	}
+	return false;
+}
+
 /** Bounded literal argv parsing only: never evaluates shell/config text. */
 export function literalNodeScriptTokens(script: string): string[] {
-	if (script.length > 16_384)
-		throw new Error("Node runtime script exceeds its bounded scope.");
+	if (script.length > 16_384) {
+		let prefix: string[] = [];
+		try {
+			prefix = literalNodeScriptTokens(script.slice(0, 16_384));
+		} catch (error) {
+			if (error instanceof LiteralNodeScriptError) prefix = error.tokens;
+		}
+		throw new LiteralNodeScriptError(
+			"Node runtime script exceeds its bounded scope.",
+			prefix,
+		);
+	}
 	const tokens: string[] = [];
 	let token = "";
 	let started = false;
 	let quote = "";
+	const reject = (message: string): never => {
+		throw new LiteralNodeScriptError(
+			message,
+			started && !quote ? [...tokens, token] : [...tokens],
+		);
+	};
 	for (let i = 0; i < script.length; i++) {
 		const char = script[i];
 		if (quote === "'") {
@@ -216,7 +256,7 @@ export function literalNodeScriptTokens(script: string): string[] {
 		if (char === "\\") {
 			const next = script[++i];
 			if (!next || next === "\n" || next === "\r")
-				throw new Error("Unsupported Node runtime script escape.");
+				reject("Unsupported Node runtime script escape.");
 			// Double quotes only consume shell-defined escapes; other backslashes
 			// remain literal. Outside quotes, escape the next literal character.
 			if (quote && !['"', "\\", "$", "`"].includes(next)) token += "\\";
@@ -229,7 +269,7 @@ export function literalNodeScriptTokens(script: string): string[] {
 			char === "`" ||
 			(!quote && /[;&|<>()#~\r\n]/.test(char))
 		)
-			throw new Error("Unsupported shell grammar in Node runtime script.");
+			reject("Unsupported shell grammar in Node runtime script.");
 		if (quote) {
 			if (char === quote) quote = "";
 			else token += char;
@@ -245,7 +285,7 @@ export function literalNodeScriptTokens(script: string): string[] {
 			started = true;
 		}
 	}
-	if (quote) throw new Error("Unterminated quote in Node runtime script.");
+	if (quote) reject("Unterminated quote in Node runtime script.");
 	if (started) tokens.push(token);
 	return tokens;
 }

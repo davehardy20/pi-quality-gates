@@ -173,6 +173,7 @@ describe("mixed package test ownership", () => {
 		"node --test ../*.test.mjs",
 		"node --test --import ./one.mjs --import ./two.mjs test/*.test.mjs",
 		"node --test test/*.test.mjs && echo unsafe",
+		'"/usr/local/bin/node" --test test/*.test.mjs && echo unsafe',
 	])("fails closed on unsupported ownership: %s", (script) => {
 		const files = ["test/one.test.mjs"],
 			root = fixture({ test: "vitest run", native: script }, files);
@@ -190,6 +191,12 @@ describe("mixed package test ownership", () => {
 				{
 					test: "vitest run",
 					program: "node helper.mjs --test test/*.test.mjs",
+					shellProgram:
+						"node scripts/helper.mjs --test test/*.test.mjs && echo done",
+					importedProgram:
+						"node --import ./register.mjs helper.mjs --test test/*.test.mjs && echo done",
+					quotedProgram:
+						'node "helper file.mjs" --test test/*.test.mjs && echo done',
 					example: "echo 'node --test test/*.test.mjs'",
 				},
 				files,
