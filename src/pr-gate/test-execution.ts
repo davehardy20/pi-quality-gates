@@ -166,7 +166,8 @@ export function detectTypeScriptTestFramework(
  * Detect the project runtime import to preserve on every `run_node_test`
  * call. JavaScript tests can import loader-dependent modules transitively.
  * Returns the script's `--import <spec>` (space or `=` form), or optionally
- * infers `"tsx"` when it is a devDependency. Does not infer `ts-node`, which uses
+ * infers `"tsx"` when it is a devDependency and no explicit declaration was selected.
+ * Does not infer `ts-node`, which uses
  * `--loader ts-node/esm`, or invent an import for projects with no configured
  * or inferred runtime (e.g. plain build-then-test projects).
  */
@@ -212,7 +213,7 @@ export function detectNodeTestLoader(
 	const dev = pkg.devDependencies ?? {};
 	// Only tsx can be confidently surfaced for `--import`; ts-node registers via
 	// `--loader ts-node/esm` (a different mechanism), so it is not inferred here.
-	if (inferTsx && dev.tsx) return "tsx";
+	if (inferTsx && selectedScript === undefined && dev.tsx) return "tsx";
 	return undefined;
 }
 
@@ -460,35 +461,45 @@ function buildTestCommands(
 				string,
 				ReturnType<typeof createNodeTestOwnership>
 			>();
+			const selectNodeOwnership = (packageCwd: string, file: string) => {
+				let select = ownership.get(packageCwd);
+				if (!select) {
+					select = createNodeTestOwnership(packageCwd, workspace.root);
+					ownership.set(packageCwd, select);
+				}
+				const local = path
+					.relative(packageCwd, path.join(workspace.root, file))
+					.split(path.sep)
+					.join("/");
+				return select(local);
+			};
 			const packageDirs = [...workspace.packages].sort(
 				(a, b) => b.length - a.length,
 			);
 			const changedContexts = changedFiles.map((file) => {
 				const dir = packageDirs.find((dir) => file.startsWith(`${dir}/`));
 				const ownerCwd = dir ? path.join(workspace.root, dir) : workspace.root;
-				const runnerDir =
+				let runnerDir =
 					dir && hasTestRunnerSettings(ownerCwd) ? dir : undefined;
-				// Metadata-only packages still use the root-owned runner and loader.
-				const packageCwd = runnerDir ? ownerCwd : workspace.root;
+				// Metadata-only packages inherit the root unless a local Node declaration owns the entry.
+				let packageCwd = runnerDir ? ownerCwd : workspace.root;
 				let framework = detectTypeScriptTestFramework(packageCwd);
 				let nodeOwnership: ReturnType<
 					ReturnType<typeof createNodeTestOwnership>
 				>;
-				if (
-					framework === "vitest" &&
-					isJavaScriptTestEntry(file, "node-test")
-				) {
-					let select = ownership.get(packageCwd);
-					if (!select) {
-						select = createNodeTestOwnership(packageCwd, workspace.root);
-						ownership.set(packageCwd, select);
+				if (isJavaScriptTestEntry(file, "node-test")) {
+					if (dir && !runnerDir) {
+						nodeOwnership = selectNodeOwnership(ownerCwd, file);
+						if (nodeOwnership) {
+							runnerDir = dir;
+							packageCwd = ownerCwd;
+							framework = "node-test";
+						}
 					}
-					const local = path
-						.relative(packageCwd, path.join(workspace.root, file))
-						.split(path.sep)
-						.join("/");
-					nodeOwnership = select(local);
-					if (nodeOwnership) framework = "node-test";
+					if (!nodeOwnership && framework === "vitest") {
+						nodeOwnership = selectNodeOwnership(packageCwd, file);
+						if (nodeOwnership) framework = "node-test";
+					}
 				}
 				return { file, dir, runnerDir, packageCwd, framework, nodeOwnership };
 			});

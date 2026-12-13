@@ -132,6 +132,73 @@ describe("mixed package test ownership", () => {
 			plan(root, files).runnerCommands.find((c) => c.tool === "run_node_test"),
 		).not.toHaveProperty("import");
 	});
+	it("keeps explicit JavaScript runtime independent of other Node TypeScript changes", () => {
+		const files = ["test/native.test.mjs", "test/native.test.ts"],
+			root = fixture(
+				{
+					test: "vitest run",
+					plain: "node --test test/native.test.mjs",
+					typescript: "node --test --import tsx test/native.test.ts",
+				},
+				files,
+			);
+		const manifest = JSON.parse(
+			fs.readFileSync(path.join(root, "package.json"), "utf8"),
+		);
+		manifest.devDependencies.tsx = "4.20.0";
+		fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(manifest));
+		const together = plan(root, files).runnerCommands.filter(
+			(c) => c.scope === "targeted",
+		);
+		expect(together[0]).not.toHaveProperty("import");
+		expect(together[1]).toMatchObject({ tool: "run_node_test", import: "tsx" });
+		expect(together[0]).toEqual(plan(root, [files[0]]).runnerCommands[0]);
+	});
+	it("selects named child Node declarations before inheriting root Vitest settings", () => {
+		const root = fixture({ test: "vitest run" }, []);
+		fs.writeFileSync(
+			path.join(root, "package.json"),
+			JSON.stringify({
+				workspaces: ["packages/*"],
+				devDependencies: { vitest: "4.1.12" },
+				scripts: { test: "vitest run" },
+			}),
+		);
+		const pkg = path.join(root, "packages/a");
+		fs.mkdirSync(path.join(pkg, "test"), { recursive: true });
+		fs.writeFileSync(
+			path.join(pkg, "package.json"),
+			JSON.stringify({
+				scripts: {
+					"test:node": "node --test test/native.test.mjs",
+					"test:imported":
+						"node --test --import ./register.mjs test/imported.test.mjs",
+				},
+			}),
+		);
+		const files = [
+			"native.test.mjs",
+			"imported.test.mjs",
+			"vitest.test.ts",
+		].map((file) => `packages/a/test/${file}`);
+		for (const file of files) fs.writeFileSync(path.join(root, file), "");
+		const calls = plan(root, files).runnerCommands.filter(
+			(c) => c.scope === "targeted",
+		);
+		expect(calls[0]).toMatchObject({
+			tool: "run_node_test",
+			cwd: pkg,
+			args: ["test/native.test.mjs"],
+		});
+		expect(calls[1]).toMatchObject({
+			tool: "run_node_test",
+			cwd: pkg,
+			args: ["test/imported.test.mjs"],
+			import: "./register.mjs",
+		});
+		expect(calls[2]).toMatchObject({ tool: "run_vitest", args: [files[2]] });
+		expect(calls[2]).not.toHaveProperty("cwd");
+	});
 	it("deduplicates overlapping equivalent declarations, preserves explicit Vitest config routes and file budgets", () => {
 		const files = ["test/node.test.mjs", "test/vitest.test.ts"],
 			root = fixture(

@@ -32,9 +32,12 @@ Mixed Node/Vitest packages retain per-file ownership during validation planning.
 Supported literal `node --test` scripts in the owning package can claim marked
 test entries through explicit package-relative file/glob selectors, even when
 Vitest is a dependency. The selected declaration's single `--import` runtime is
-preserved; neighbouring Vitest TypeScript files do not cause a Node loader to be
-inferred. Other entries retain the existing package fallback and Vitest config
-routing. Workspace cwd, typechecks, scoped lint and per-file budgets remain.
+preserved. An explicit declaration without an import stays native; neighbouring
+Node or Vitest TypeScript files cannot add an inferred loader. Named child-package
+Node declarations are checked before inheriting root runner settings, even when
+the child has no `scripts.test` or local Vitest dependency. Other entries retain
+the existing package fallback and Vitest config routing. Workspace cwd,
+typechecks, scoped lint and per-file budgets remain.
 
 Planning reads bounded JSON and tokenizes literal argv only; it does not execute
 scripts, configs or test sources. Unsupported direct Node options/shell grammar,
