@@ -228,7 +228,7 @@ const HOST_PATH_FILE_SYSTEM: HostPathFileSystem = {
 	lstat: (path) => fs.lstat(path, { bigint: true }),
 	readlink: (path) => fs.readlink(path),
 };
-async function admitHostPath(
+export async function admitHostPath(
 	candidate: string,
 	projectRoot: string,
 	fileSystem: HostPathFileSystem = HOST_PATH_FILE_SYSTEM,
@@ -338,7 +338,7 @@ export function biomeEnvironment(
 	return env;
 }
 
-async function trustedBiomePath(projectRoot: string): Promise<string> {
+export async function trustedBiomePath(projectRoot: string): Promise<string> {
 	const directories = new Set([dirname(process.execPath)]);
 	for (const directory of (process.env.PATH ?? "").split(delimiter)) {
 		if (
@@ -436,7 +436,7 @@ async function identifyBiome(
 	};
 }
 
-async function isNativeExecutable(path: string): Promise<boolean> {
+export async function isNativeExecutable(path: string): Promise<boolean> {
 	const file = await fs.open(
 		path,
 		constants.O_RDONLY |
@@ -638,7 +638,7 @@ function missing(error: unknown): boolean {
 }
 
 /** Bound lookup by Git, or a verified package/workspace owner without Git. */
-async function projectDirectories(
+export async function projectDirectories(
 	start: string,
 	hasGitMarker = (directory: string) => exists(join(directory, ".git")),
 ): Promise<string[]> {

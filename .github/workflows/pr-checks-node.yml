@@ -113,6 +113,14 @@ jobs:
         if: steps.detect.outputs.has_build != 'true'
         run: echo "No build script detected."
 
+      - name: Qualify real native Ruff (isolated test dependency)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/qg-ruff-qualification"
+          "$RUNNER_TEMP/qg-ruff-qualification/bin/python" -m pip install --only-binary=:all: ruff==0.17.7
+          RUFF_NATIVE_TEST_PATH=$("$RUNNER_TEMP/qg-ruff-qualification/bin/python" scripts/locate-native-ruff.py)
+          node scripts/ruff-native-smoke.mjs "$RUFF_NATIVE_TEST_PATH"
+
       - name: Dependency audit if lockfile present
         if: steps.detect.outputs.has_audit == 'true'
         run: npm run audit

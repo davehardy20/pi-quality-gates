@@ -1,5 +1,6 @@
 import { constants, promises as fs, type Stats } from "node:fs";
 import { extname, join } from "node:path";
+import { stampLinterOrigins } from "./config-origin.js";
 import {
 	LinterConfigurationError,
 	validateLinterConfiguration,
@@ -333,32 +334,35 @@ export async function loadLinterConfig(
 				);
 			}
 			const userConfig = validateLinterConfiguration(data, configPath);
-			return {
-				cooldownMs: userConfig.cooldownMs ?? DEFAULT_CONFIG.cooldownMs,
-				timeoutMs: userConfig.timeoutMs ?? DEFAULT_CONFIG.timeoutMs,
-				reportMode: userConfig.reportMode ?? DEFAULT_CONFIG.reportMode,
-				runtimeMode: userConfig.runtimeMode ?? DEFAULT_CONFIG.runtimeMode,
-				lsp: {
-					...(DEFAULT_CONFIG.lsp ?? {}),
-					...(userConfig.lsp ?? {}),
+			return stampLinterOrigins(
+				{
+					cooldownMs: userConfig.cooldownMs ?? DEFAULT_CONFIG.cooldownMs,
+					timeoutMs: userConfig.timeoutMs ?? DEFAULT_CONFIG.timeoutMs,
+					reportMode: userConfig.reportMode ?? DEFAULT_CONFIG.reportMode,
+					runtimeMode: userConfig.runtimeMode ?? DEFAULT_CONFIG.runtimeMode,
+					lsp: {
+						...(DEFAULT_CONFIG.lsp ?? {}),
+						...(userConfig.lsp ?? {}),
+					},
+					markdownlintConfig,
+					linters: {
+						...DEFAULT_CONFIG.linters,
+						...(userConfig.linters || {}),
+					},
 				},
-				markdownlintConfig,
-				linters: {
-					...DEFAULT_CONFIG.linters,
-					...(userConfig.linters || {}),
-				},
-			};
+				userConfig.linters,
+			);
 		} catch (error) {
 			if (error instanceof LinterConfigurationError) throw error;
 			throw new LinterConfigurationError(configPath, "file", "cannot be read");
 		}
 	}
 
-	return {
+	return stampLinterOrigins({
 		...DEFAULT_CONFIG,
 		markdownlintConfig,
 		linters: { ...DEFAULT_CONFIG.linters },
-	};
+	});
 }
 
 export function getLinterForFile(

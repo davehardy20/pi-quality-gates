@@ -1,0 +1,279 @@
+[
+	{
+		"name": "empty registry",
+		"valid": true,
+		"value": { "schemaVersion": 1, "tools": {} }
+	},
+	{
+		"name": "native tool",
+		"valid": true,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": { "sharedCommand": "/tools/ruff", "baselineVersion": "0.17.7" }
+			}
+		}
+	},
+	{
+		"name": "typed future metadata",
+		"valid": true,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"future-tool": {
+					"sharedCommand": "/tools/future",
+					"baselineVersion": "1.2.3"
+				}
+			}
+		}
+	},
+	{
+		"name": "paired Pyright",
+		"valid": true,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"pyright": {
+					"sharedCommand": "/tools/pyright",
+					"baselineVersion": "1.1.409"
+				},
+				"pyright-langserver": {
+					"sharedCommand": "/tools/pyright-langserver",
+					"baselineVersion": "1.1.409"
+				}
+			}
+		}
+	},
+	{
+		"name": "known Node tool metadata",
+		"valid": true,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"typescript-language-server": {
+					"sharedCommand": "/tools/typescript-language-server",
+					"baselineVersion": "5.1.3"
+				}
+			}
+		}
+	},
+	{ "name": "null root", "valid": false, "value": null },
+	{ "name": "array root", "valid": false, "value": [] },
+	{ "name": "missing tools", "valid": false, "value": { "schemaVersion": 1 } },
+	{
+		"name": "unsupported schema",
+		"valid": false,
+		"value": { "schemaVersion": 2, "tools": {} }
+	},
+	{
+		"name": "unknown root field",
+		"valid": false,
+		"value": { "schemaVersion": 1, "tools": {}, "extra": true }
+	},
+	{
+		"name": "tools array",
+		"valid": false,
+		"value": { "schemaVersion": 1, "tools": [] }
+	},
+	{
+		"name": "uppercase ID",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"Ruff": { "sharedCommand": "/tools/ruff", "baselineVersion": "0.17.7" }
+			}
+		}
+	},
+	{
+		"name": "reserved constructor ID",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"constructor": {
+					"sharedCommand": "/tools/ruff",
+					"baselineVersion": "0.17.7"
+				}
+			}
+		}
+	},
+	{
+		"name": "reserved prototype ID",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"prototype": {
+					"sharedCommand": "/tools/ruff",
+					"baselineVersion": "0.17.7"
+				}
+			}
+		}
+	},
+	{
+		"name": "reserved proto ID",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"__proto__": {
+					"sharedCommand": "/tools/ruff",
+					"baselineVersion": "0.17.7"
+				}
+			}
+		}
+	},
+	{
+		"name": "invalid ID punctuation",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff/tool": {
+					"sharedCommand": "/tools/ruff",
+					"baselineVersion": "0.17.7"
+				}
+			}
+		}
+	},
+	{
+		"name": "null descriptor",
+		"valid": false,
+		"value": { "schemaVersion": 1, "tools": { "ruff": null } }
+	},
+	{
+		"name": "descriptor arguments forbidden",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": {
+					"sharedCommand": "/tools/ruff",
+					"baselineVersion": "0.17.7",
+					"args": ["--version"]
+				}
+			}
+		}
+	},
+	{
+		"name": "relative command",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": { "sharedCommand": "ruff", "baselineVersion": "0.17.7" }
+			}
+		}
+	},
+	{
+		"name": "control in command",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": {
+					"sharedCommand": "/tools/ruff\n--fix",
+					"baselineVersion": "0.17.7"
+				}
+			}
+		}
+	},
+	{
+		"name": "missing baseline",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": { "ruff": { "sharedCommand": "/tools/ruff" } }
+		}
+	},
+	{
+		"name": "version range forbidden",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": { "sharedCommand": "/tools/ruff", "baselineVersion": "^0.17.7" }
+			}
+		}
+	},
+	{
+		"name": "leading zero version",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": { "sharedCommand": "/tools/ruff", "baselineVersion": "00.17.7" }
+			}
+		}
+	},
+	{
+		"name": "prerelease baseline forbidden",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"ruff": {
+					"sharedCommand": "/tools/ruff",
+					"baselineVersion": "0.17.7-beta"
+				}
+			}
+		}
+	},
+	{
+		"name": "unknown malformed metadata",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"future-tool": {
+					"sharedCommand": "/tools/future",
+					"baselineVersion": "latest"
+				}
+			}
+		}
+	},
+	{
+		"name": "unpaired Pyright CLI",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"pyright": {
+					"sharedCommand": "/tools/pyright",
+					"baselineVersion": "1.1.409"
+				}
+			}
+		}
+	},
+	{
+		"name": "unpaired Pyright server",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"pyright-langserver": {
+					"sharedCommand": "/tools/pyright-langserver",
+					"baselineVersion": "1.1.409"
+				}
+			}
+		}
+	},
+	{
+		"name": "unequal Pyright baselines",
+		"valid": false,
+		"value": {
+			"schemaVersion": 1,
+			"tools": {
+				"pyright": {
+					"sharedCommand": "/tools/pyright",
+					"baselineVersion": "1.1.409"
+				},
+				"pyright-langserver": {
+					"sharedCommand": "/tools/pyright-langserver",
+					"baselineVersion": "1.1.408"
+				}
+			}
+		}
+	}
+]

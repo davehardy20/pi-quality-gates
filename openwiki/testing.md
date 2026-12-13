@@ -60,6 +60,8 @@ separate; the held startup harness remains unchanged.
 
 ## Framework
 
+Managed Ruff qualification is a required step of the existing Node CI job. It installs `ruff==0.17.7` as a test dependency into a venv outside the checkout, locates its actual native payload using official distribution metadata (`scripts/locate-native-ruff.py`), and runs `node scripts/ruff-native-smoke.mjs /absolute/native/ruff` after building. The smoke verifies actual native identity before registering it, findings/clean/tool errors, project required-version policy, baseline drift, persisted provenance and both identical-custom/default routing orders. It does not install or upgrade runtime tools. Locally, use a trusted native Ruff0.17.7 payload for this command. Unit regressions cover absent/invalid/new registries, inert future metadata, owner/file modes, project aliases, script rejection, cancellation and legacy custom execution.
+
 - **Vitest 4.1.12** with matching **@vitest/coverage-v8 4.1.12** — both packages are pinned exactly. All tests use explicit imports: `import { describe, expect, it } from "vitest"` (with `vi` for mocking).
 - Globals are available via `tsconfig.json` types: `["node", "vitest/globals"]`, but explicit imports are used everywhere.
 - Config: `/vitest.config.ts` — Node environment, no aliases or coverage settings. Retains all Vitest defaults and explicitly excludes `**/dist/**` and `.seeds/**`; Vitest 4 no longer excludes `dist` by default.
