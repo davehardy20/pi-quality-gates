@@ -1,8 +1,9 @@
+import { extname } from "node:path";
 import {
 	isWithinDirectory,
 	normalizeAndSortPaths,
 } from "../shared/path-utils.js";
-import { createCliAdapter } from "./adapters/cli.js";
+import { cliAdapterKey, createCliAdapter } from "./adapters/cli.js";
 import { createGoAdapter } from "./adapters/go.js";
 import { createLspAdapter } from "./adapters/lsp.js";
 import { createMarkdownlintAdapter } from "./adapters/markdownlint.js";
@@ -12,6 +13,7 @@ import {
 	getLinterForFile,
 	loadLinterConfig,
 } from "./config-loader.js";
+import { isDefaultRuffRoute } from "./config-origin.js";
 import { DEFAULT_MARKDOWNLINT_CONFIG } from "./markdownlint.js";
 import { mergeValidationOutcomes } from "./outcome-merger.js";
 import { buildCodeExcerptSection } from "./report-builder.js";
@@ -297,16 +299,19 @@ function adapterHandles(
 ): boolean {
 	const linter = getLinterForFile(filePath, config);
 	if (!linter) return false;
-	return adapter.key === definitionKey(linter);
+	return (
+		adapter.key ===
+		definitionKey(
+			linter,
+			isDefaultRuffRoute(config, extname(filePath).toLowerCase()),
+		)
+	);
 }
 
-function definitionKey(linter: LinterDefinition): string {
+function definitionKey(linter: LinterDefinition, ownerRuff = false): string {
 	if (linter.type === "api") return `api:${linter.name}`;
 	const cli = linter as CliLinterDefinition;
-	if (cli.mode === "project-root" || cli.mode === "workspace") {
-		return `cli:${cli.command}:${cli.args.join(" ")}:mode=${cli.mode ?? "per-file"}:root=${cli.rootMarker ?? ""}`;
-	}
-	return `cli:${cli.command}:${cli.args.join(" ")}`;
+	return cliAdapterKey(cli, ownerRuff);
 }
 
 function buildAdaptersFromConfig(
@@ -317,8 +322,9 @@ function buildAdaptersFromConfig(
 	const seen = new Set<string>();
 	const adapters: LinterAdapter[] = [];
 
-	for (const linter of Object.values(config.linters)) {
-		const key = definitionKey(linter);
+	for (const [extension, linter] of Object.entries(config.linters)) {
+		const ownerRuff = isDefaultRuffRoute(config, extension);
+		const key = definitionKey(linter, ownerRuff);
 		if (seen.has(key)) continue;
 		seen.add(key);
 
@@ -335,6 +341,7 @@ function buildAdaptersFromConfig(
 				createCliAdapter({
 					linter,
 					timeoutMs: config.timeoutMs,
+					ownerRuff,
 				}),
 			);
 		}

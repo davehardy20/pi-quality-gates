@@ -7,6 +7,7 @@ import {
 import { runOwnedCommand } from "../owned-command.js";
 import type { CliLinterDefinition, ValidationOutcome } from "../types.js";
 import { biomeEnvironment, resolveBiomeExecution } from "./biome-command.js";
+import { resolveRuffExecution } from "./ruff-command.js";
 import type { LinterAdapter } from "./types.js";
 
 export const BATCH_SIZE = 50;
@@ -30,13 +31,15 @@ const BIOME_ROOT_MARKERS = [
 export interface CliAdapterOptions {
   linter: CliLinterDefinition;
   timeoutMs?: number;
+  /** Internal loader-origin route, never a project JSON option. */
+  ownerRuff?: boolean;
 }
 
 export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
-  const { linter, timeoutMs = 60_000 } = options;
+  const { linter, timeoutMs = 60_000, ownerRuff = false } = options;
   return {
     name: linter.name,
-    key: adapterKey(linter),
+    key: cliAdapterKey(linter, ownerRuff),
     run: async (
       filePaths: string[],
       cwd: string,
@@ -50,6 +53,7 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
         cwd,
         signal,
         onCleanupUnconfirmed,
+        ownerRuff,
       );
       return {
         kind: result.kind,
@@ -70,11 +74,15 @@ export function createCliAdapter(options: CliAdapterOptions): LinterAdapter {
   };
 }
 
-function adapterKey(linter: CliLinterDefinition): string {
+export function cliAdapterKey(
+  linter: CliLinterDefinition,
+  ownerRuff = false,
+): string {
+  const route = ownerRuff && linter.command === "ruff" ? ":owner-ruff" : "";
   if (linter.mode === "project-root" || linter.mode === "workspace") {
-    return `cli:${linter.command}:${linter.args.join(" ")}:mode=${linter.mode ?? "per-file"}:root=${linter.rootMarker ?? ""}`;
+    return `cli:${linter.command}:${linter.args.join(" ")}:mode=${linter.mode ?? "per-file"}:root=${linter.rootMarker ?? ""}${route}`;
   }
-  return `cli:${linter.command}:${linter.args.join(" ")}`;
+  return `cli:${linter.command}:${linter.args.join(" ")}${route}`;
 }
 
 interface CliRunResult {
@@ -100,6 +108,7 @@ async function runCliLinter(
   defaultCwd: string,
   signal?: AbortSignal,
   onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
+  ownerRuff = false,
 ): Promise<CliRunResult> {
   const existingFiles = await filterExistingFiles(filePaths);
   if (existingFiles.length === 0) {
@@ -130,6 +139,7 @@ async function runCliLinter(
           true,
           signal,
           onCleanupUnconfirmed,
+          ownerRuff,
         ),
       ),
     );
@@ -154,6 +164,7 @@ async function runCliLinter(
         false,
         signal,
         onCleanupUnconfirmed,
+        ownerRuff,
       );
       results.push(result);
     }
@@ -231,6 +242,7 @@ async function runCliCommand(
   noFileArgs: boolean,
   signal?: AbortSignal,
   onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
+  ownerRuff = false,
 ): Promise<CliRunResult> {
   const root = noFileArgs ? await fs.realpath(cwd).catch(() => null) : null;
   const result = await executeCliCommand(
@@ -241,6 +253,8 @@ async function runCliCommand(
     noFileArgs,
     signal,
     onCleanupUnconfirmed,
+    undefined,
+    ownerRuff,
   );
   return {
     ...result,
@@ -272,7 +286,13 @@ async function runCliCommand(
     toolErrorFiles: result.kind === "tool-error" ? filePaths : [],
     validationScope: { files: filePaths, projectRoots: root ? [root] : [] },
     projectValidations: root
-      ? [{ root, key: adapterKey(linter), clean: result.kind === "clean" }]
+      ? [
+          {
+            root,
+            key: cliAdapterKey(linter, ownerRuff),
+            clean: result.kind === "clean",
+          },
+        ]
       : [],
   };
 }
@@ -287,6 +307,8 @@ async function executeCliCommand(
   onCleanupUnconfirmed?: import("../owned-command.js").CleanupNotice,
   /** Private test seam; public tools cannot supply an owner config path. */
   configPath?: string,
+  ownerRuff = false,
+  hostRegistryPath?: string,
 ): Promise<CliRunResult> {
   if (filePaths.length === 0) {
     return {
@@ -301,12 +323,23 @@ async function executeCliCommand(
   const cmdParts = noFileArgs
     ? [...linter.args]
     : [...linter.args, ...filePaths];
-  const execution = await resolveBiomeExecution(linter.command, cmdParts, cwd, {
-    configPath,
-    signal,
-    timeoutMs,
-    onCleanupUnconfirmed,
-  });
+  const ruff =
+    ownerRuff && linter.command === "ruff"
+      ? await resolveRuffExecution(cmdParts, cwd, {
+          configPath: hostRegistryPath,
+          timeoutMs,
+          signal,
+          onCleanupUnconfirmed,
+        })
+      : undefined;
+  const execution =
+    ruff ??
+    (await resolveBiomeExecution(linter.command, cmdParts, cwd, {
+      configPath,
+      signal,
+      timeoutMs,
+      onCleanupUnconfirmed,
+    }));
   if ("error" in execution) {
     return {
       kind: "tool-error",
@@ -319,11 +352,13 @@ async function executeCliCommand(
   const result = await spawnCommand(
     execution.command,
     execution.args,
-    timeoutMs,
+    "timeoutMs" in execution ? execution.timeoutMs : timeoutMs,
     cwd,
-    execution.provenance
-      ? biomeEnvironment(execution.biomeBinary, execution.trustedPath)
-      : undefined,
+    "env" in execution
+      ? execution.env
+      : execution.provenance
+        ? biomeEnvironment(execution.biomeBinary, execution.trustedPath)
+        : undefined,
     signal,
     onCleanupUnconfirmed,
   );

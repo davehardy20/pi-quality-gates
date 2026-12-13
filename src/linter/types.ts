@@ -2,7 +2,7 @@ export type ValidationKind = "clean" | "findings" | "tool-error";
 
 /** Observed execution identity; absent fields mean the layer is unknown. */
 export interface ToolExecutionProvenance {
-	tool: "biome";
+	tool: "biome" | "ruff";
 	source: "override" | "project" | "shared" | "path";
 	executable: string;
 	wrapper?: string;
