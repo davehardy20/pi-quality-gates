@@ -268,6 +268,17 @@ remains blocking. Do not substitute harness subsets for the complete harness.
   `orchestrate` tool is only required when `PI_PR_REVIEW_BRIDGE=orchestrator` is
   set to route through the host-side verifier child).
 - LSP diagnostics are optional and disabled by default. Enable via linter config.
+- Canonical bare `pyright-langserver` and `typescript-language-server` commands
+  use their optional owner entries in `~/.pi/host-tools.json`, preserving all
+  configured arguments. Entries must identify official external Node packages;
+  Pyright CLI/server must share one physical package. Verified entries run with
+  the current trusted Node executable and an environment stripped of credentials
+  and code-loader variables. An invalid managed selection fails without PATH
+  fallback or auto-installation. Absent entries preserve legacy behavior;
+  disabled, custom and absolute server commands retain their existing authority.
+  Runtime getters and persisted tool provenance distinguish package-manifest
+  versions from optional, bounded `initialize.serverInfo.version` evidence.
+  Missing protocol versions remain unknown. Reload after changing managed paths.
 - Go files are validated by default with `gofmt -l` for modified files and
   `go vet ./...` once per nearest `go.mod` module. This does not require LSP.
 - Clean/status messages distinguish files routed to validators from unsupported

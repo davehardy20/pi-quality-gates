@@ -2,7 +2,7 @@ export type ValidationKind = "clean" | "findings" | "tool-error";
 
 /** Observed execution identity; absent fields mean the layer is unknown. */
 export interface ToolExecutionProvenance {
-	tool: "biome" | "ruff";
+	tool: "biome" | "ruff" | "pyright-langserver" | "typescript-language-server";
 	source: "override" | "project" | "shared" | "path";
 	executable: string;
 	wrapper?: string;
@@ -13,6 +13,11 @@ export interface ToolExecutionProvenance {
 	configPath?: string;
 	baselineVersion?: string;
 	baselineDrift?: boolean;
+	packageName?: string;
+	packageRoot?: string;
+	packageVersion?: string;
+	versionEvidence?: "package-manifest";
+	serverInfoVersion?: string;
 }
 
 export interface ProjectValidation {

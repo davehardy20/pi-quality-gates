@@ -17,6 +17,7 @@ import {
 	findWorkspaceRoot,
 	getAutoInstallEnabled,
 } from "./lsp-server-resolver.js";
+import { resolveManagedLspCommand } from "./managed-lsp-command.js";
 
 // ── Client cache ───────────────────────────────────────────────────────
 
@@ -93,7 +94,9 @@ export async function getLspClient(
 			options.signal?.throwIfAborted();
 			if (shuttingDown || stoppingAllPromise) return null;
 			const binaryName = server.command[0];
-			const binaryExists = await executableExists(binaryName, root);
+			const managed = resolveManagedLspCommand(server.command, root);
+			const binaryExists =
+				managed || (await executableExists(binaryName, root));
 			if (!binaryExists) {
 				if (options.allowInstall === false || !getAutoInstallEnabled()) {
 					safeNotify(
@@ -124,7 +127,13 @@ export async function getLspClient(
 			}
 			options.signal?.throwIfAborted();
 			if (shuttingDown || stoppingAllPromise) return null;
-			client = new LSPClient(root, server.command, options.timeoutMs);
+			client = new LSPClient(
+				root,
+				managed ? [managed.command, ...managed.args] : server.command,
+				options.timeoutMs,
+				managed?.env,
+			);
+			if (managed) client.setHostToolIdentity(managed);
 			// Keep ownership visible even during initialization/failed-start cleanup.
 			clients.set(key, client);
 			await client.start(options.signal);
