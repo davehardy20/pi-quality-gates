@@ -1,8 +1,6 @@
 /** Machine-observed provider failures, never inferred from model/report prose. */
 export type RetryableProviderFailureKind =
-	| "provider_rate_limited"
-	| "provider_transient"
-	| "empty_terminal";
+	"provider_rate_limited" | "provider_transient" | "empty_terminal";
 
 export interface RetryableProviderFailure {
 	version: 1;

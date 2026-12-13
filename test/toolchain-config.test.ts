@@ -26,6 +26,15 @@ import {
 } from "../src/shared/toolchain-config.js";
 
 const roots: string[] = [];
+const nativeVersion: string = JSON.parse(
+	readFileSync(
+		new URL(
+			`../node_modules/${biomeTest.nativePackageName()}/package.json`,
+			import.meta.url,
+		),
+		"utf8",
+	),
+).version;
 const nativeCommand = realpathSync(
 	new URL(
 		`../node_modules/${biomeTest.nativePackageName()}/${process.platform === "win32" ? "biome.exe" : "biome"}`,
@@ -632,7 +641,11 @@ describe("owner toolchain configuration", () => {
 			f.configPath,
 			JSON.stringify({
 				...f.config,
-				biome: { ...f.config.biome, sharedCommand: nativeCommand },
+				biome: {
+					...f.config.biome,
+					sharedCommand: nativeCommand,
+					baselineVersion: nativeVersion,
+				},
 			}),
 		);
 		const result = await resolveBiomeExecution("biome", ["check"], f.root, {
@@ -643,8 +656,8 @@ describe("owner toolchain configuration", () => {
 				executable: nativeCommand,
 				tool: "biome",
 				source: "shared",
-				version: "2.6.10",
-				baselineVersion: "2.6.10",
+				version: nativeVersion,
+				baselineVersion: nativeVersion,
 				baselineDrift: false,
 			},
 		});
@@ -668,7 +681,7 @@ describe("owner toolchain configuration", () => {
 						schemaVersion: 1,
 						biome: {
 							sharedCommand: nativeCommand,
-							baselineVersion: "2.6.10",
+							baselineVersion: nativeVersion,
 							...(source === "override"
 								? { overrideCommand: nativeCommand }
 								: {}),
@@ -691,7 +704,7 @@ describe("owner toolchain configuration", () => {
 				expect(result.kind).toBe("clean");
 				expect(result.toolExecutions?.[0]).toMatchObject({
 					source,
-					version: "2.6.10",
+					version: nativeVersion,
 					nativeBinary: nativeCommand,
 				});
 			} finally {

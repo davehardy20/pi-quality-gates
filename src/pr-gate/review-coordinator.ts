@@ -74,11 +74,7 @@ export interface ReviewKickoffResult {
 }
 
 export type ReviewKickoffStatus =
-	| "started"
-	| "already-passed"
-	| "in-progress"
-	| "blocked"
-	| "disabled";
+	"started" | "already-passed" | "in-progress" | "blocked" | "disabled";
 
 export interface ReviewCoordinatorDeps {
 	/** The Pi API, used to emit status/completion messages from the background path. */

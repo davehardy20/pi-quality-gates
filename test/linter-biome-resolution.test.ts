@@ -25,6 +25,15 @@ import { createCliAdapter } from "../src/linter/adapters/cli.js";
 import type { CliLinterDefinition } from "../src/linter/types.js";
 
 const roots: string[] = [];
+const nativeVersion: string = JSON.parse(
+	readFileSync(
+		new URL(
+			`../node_modules/${__test__.nativePackageName()}/package.json`,
+			import.meta.url,
+		),
+		"utf8",
+	),
+).version;
 const nativeCommand = realpathSync(
 	new URL(
 		`../node_modules/${__test__.nativePackageName()}/${process.platform === "win32" ? "biome.exe" : "biome"}`,
@@ -358,7 +367,7 @@ describe("project Biome selection", () => {
 				provenance: {
 					source: "path",
 					tool: "biome",
-					version: "2.6.10",
+					version: nativeVersion,
 					nativeBinary: host,
 				},
 			});
@@ -372,7 +381,7 @@ describe("project Biome selection", () => {
 	it("admits an external global npm wrapper without rejecting its node_modules target", async () => {
 		const target = project(tempRoot(), "undeclared");
 		put(join(target.root, "package.json"), "{}");
-		const global = project(tempRoot(), "global", "2.6.10");
+		const global = project(tempRoot(), "global", nativeVersion);
 		copyFileSync(
 			nativeCommand,
 			global.nativeBinary,
@@ -392,7 +401,7 @@ describe("project Biome selection", () => {
 			).toMatchObject({
 				provenance: {
 					source: "path",
-					version: "2.6.10",
+					version: nativeVersion,
 					wrapper: global.runner,
 					nativeBinary: global.nativeBinary,
 				},
