@@ -28,6 +28,22 @@ Agent calls git_safe push / gh_safe pr_create
 
 **Core design principle**: The gate **only vetoes** — it never calls `gh_safe`/`git_safe` push/pr_create itself (actor separation). The main agent remains the sole publisher.
 
+Mixed Node/Vitest packages retain per-file ownership during validation planning.
+Supported literal `node --test` scripts in the owning package can claim marked
+test entries through explicit package-relative file/glob selectors, even when
+Vitest is a dependency. The selected declaration's single `--import` runtime is
+preserved; neighbouring Vitest TypeScript files do not cause a Node loader to be
+inferred. Other entries retain the existing package fallback and Vitest config
+routing. Workspace cwd, typechecks, scoped lint and per-file budgets remain.
+
+Planning reads bounded JSON and tokenizes literal argv only; it does not execute
+scripts, configs or test sources. Unsupported direct Node options/shell grammar,
+unscoped directory discovery and conflicting matched runtimes retain blocked
+required calls. Equivalent overlapping declarations produce one call. Complex
+shell wrappers are not interpreted as ownership declarations. A blocked call
+prevents reviewer invocation/PASS; model prose cannot replace trusted completion
+evidence. See `node-test-ownership.ts` and `test/pr-gate-mixed-runners.test.ts`.
+
 ## PASS token flow
 
 Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.ts`) — a closure over `Map<string, PassToken>` keyed by sha.
