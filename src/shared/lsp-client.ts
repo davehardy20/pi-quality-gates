@@ -6,6 +6,20 @@
  */
 
 import { spawn } from "node:child_process";
+import type { ResolvedOfficialNodeHostTool } from "./official-node-host-tool.js";
+
+export type LspHostToolIdentity = Pick<
+	ResolvedOfficialNodeHostTool,
+	| "tool"
+	| "entryPath"
+	| "interpreter"
+	| "packageRoot"
+	| "packageName"
+	| "packageVersion"
+	| "baselineVersion"
+	| "baselineDrift"
+>;
+
 import * as fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import {
@@ -170,11 +184,51 @@ export class LSPClient {
 	private readonly timeoutMs: number;
 	private nextDocumentVersion = 0;
 	private startingPromise: Promise<void> | null = null;
+	private serverInfoVersion: string | undefined;
+	private hostToolIdentity: LspHostToolIdentity | undefined;
+	private readonly env: NodeJS.ProcessEnv | undefined;
 
-	constructor(root: string, command: string[], timeoutMs = 15_000) {
+	constructor(
+		root: string,
+		command: string[],
+		timeoutMs = 15_000,
+		env?: NodeJS.ProcessEnv,
+	) {
 		this.root = root;
 		this.command = command;
 		this.timeoutMs = timeoutMs;
+		this.env = env === undefined ? undefined : { ...env };
+	}
+
+	setHostToolIdentity(identity: LspHostToolIdentity): void {
+		const {
+			tool,
+			entryPath,
+			interpreter,
+			packageRoot,
+			packageName,
+			packageVersion,
+			baselineVersion,
+			baselineDrift,
+		} = identity;
+		this.hostToolIdentity = {
+			tool,
+			entryPath,
+			interpreter,
+			packageRoot,
+			packageName,
+			packageVersion,
+			baselineVersion,
+			baselineDrift,
+		};
+	}
+
+	getHostToolIdentity(): LspHostToolIdentity | undefined {
+		return this.hostToolIdentity ? { ...this.hostToolIdentity } : undefined;
+	}
+
+	getServerInfoVersion(): string | undefined {
+		return this.serverInfoVersion;
 	}
 
 	async start(signal?: AbortSignal): Promise<void> {
@@ -189,10 +243,12 @@ export class LSPClient {
 	private async startOwned(signal?: AbortSignal): Promise<void> {
 		signal?.throwIfAborted();
 		if (this.state) await this.stop();
+		this.serverInfoVersion = undefined;
 
 		let stderrBuffer = "";
 		const proc = spawn(this.command[0], this.command.slice(1), {
 			cwd: this.root,
+			env: this.env,
 			stdio: ["pipe", "pipe", "pipe"],
 			shell: false,
 			detached: process.platform !== "win32",
@@ -294,7 +350,7 @@ export class LSPClient {
 
 		// Initialize
 		try {
-			await this.withTimeout(
+			const initialized: unknown = await this.withTimeout(
 				connection.sendRequest("initialize", {
 					processId: process.pid,
 					rootUri: pathToFileURL(this.root).href,
@@ -319,6 +375,25 @@ export class LSPClient {
 				this.timeoutMs,
 				signal,
 			);
+			if (
+				initialized &&
+				typeof initialized === "object" &&
+				"serverInfo" in initialized
+			) {
+				const info = initialized.serverInfo;
+				if (
+					info &&
+					typeof info === "object" &&
+					"version" in info &&
+					typeof info.version === "string" &&
+					info.version.length > 0 &&
+					info.version.length <= 128 &&
+					![...info.version].some(
+						(char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+					)
+				)
+					this.serverInfoVersion = info.version;
+			}
 		} catch (err) {
 			await this.stop();
 			throw new Error(

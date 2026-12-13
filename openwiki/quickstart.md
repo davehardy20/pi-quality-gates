@@ -110,6 +110,8 @@ PR reviewer config (`src/pr-gate/pr-review-config.ts`): model, `timeoutMs: 45 * 
 
 Optional background LSP validation uses installed servers only. Current versioned diagnostic publications are required; missing or versionless evidence remains unverified. LSP server mappings live in `~/.pi/lsp-config.yaml`. See `src/shared/lsp-server-resolver.ts` for built-in server definitions and override format.
 
+Canonical bare `pyright-langserver`/`typescript-language-server` commands consume optional owner entries in `~/.pi/host-tools.json`, before PATH checks or installation. Official package/bin/physical-entry validation uses trusted Node and a scrubbed environment; Pyright entries must share a physical package. Invalid managed selections fail without fallback/install. Disabled, custom and absolute commands retain authority; missing registry/entries remain legacy. Runtime getters and persisted `toolExecutions` distinguish `packageVersion`/`versionEvidence: "package-manifest"` from optional bounded `serverInfoVersion`. Reload to replace cached clients after path changes. This does not change required current-version diagnostic coverage.
+
 ## Build and test
 
 Node **>=22.19.0** is required (`package.json` engines).

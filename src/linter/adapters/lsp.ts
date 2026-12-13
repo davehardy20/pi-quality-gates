@@ -1,3 +1,4 @@
+import { findWorkspaceRoot } from "../../shared/lsp-server-resolver.js";
 import {
 	getLspClient,
 	type LspServiceContext,
@@ -8,7 +9,11 @@ import {
 } from "../../shared/lsp-utils.js";
 import { normalizeAndSortPaths } from "../../shared/path-utils.js";
 import { mergeValidationOutcomes } from "../outcome-merger.js";
-import type { LspDiagnosticsConfig, ValidationOutcome } from "../types.js";
+import type {
+	LspDiagnosticsConfig,
+	ToolExecutionProvenance,
+	ValidationOutcome,
+} from "../types.js";
 import type { LinterAdapter } from "./types.js";
 
 export interface LspAdapterOptions {
@@ -161,6 +166,37 @@ export async function runQueuedLspChecks(
 				throw new Error(
 					"configured language server unavailable or failed to start",
 				);
+			const identity = client.getHostToolIdentity?.();
+			if (
+				identity &&
+				(identity.tool === "pyright-langserver" ||
+					identity.tool === "typescript-language-server")
+			) {
+				const tool: ToolExecutionProvenance = {
+					tool: identity.tool,
+					source: "shared" as const,
+					executable: identity.entryPath,
+					interpreter: identity.interpreter,
+					version: identity.packageVersion,
+					versionEvidence: "package-manifest" as const,
+					packageName: identity.packageName,
+					packageRoot: identity.packageRoot,
+					packageVersion: identity.packageVersion,
+					serverInfoVersion: client.getServerInfoVersion(),
+					baselineVersion: identity.baselineVersion,
+					baselineDrift: identity.baselineDrift,
+					projectRoot: findWorkspaceRoot(filesToSync[0]),
+				};
+				outcomes.push({
+					kind: "clean",
+					report: "",
+					affectedFiles: [],
+					checkedFiles: [],
+					cleanFiles: [],
+					signature: JSON.stringify(tool),
+					toolExecutions: [tool],
+				});
+			}
 			operationSignal.throwIfAborted();
 			versions = await client.syncFiles(filesToSync, operationSignal);
 			const current = await client.waitForCurrentDiagnostics(versions, {
