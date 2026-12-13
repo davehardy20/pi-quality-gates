@@ -22,11 +22,7 @@ import { discoverWorkspaceValidationProjects } from "./workspace-validation.js";
  * Supported project ecosystems for review-time validation planning.
  */
 export type ProjectEcosystem =
-	| "typescript"
-	| "python"
-	| "rust"
-	| "go"
-	| "unknown";
+	"typescript" | "python" | "rust" | "go" | "unknown";
 
 export type SafeRunnerTool =
 	| "run_vitest"

@@ -85,7 +85,7 @@ Tool-specific output controls status. Ruff's exact `All checks passed!` banner w
 **Biome selection** (`src/linter/adapters/biome-command.ts`): For the default bare `biome` command, use an owner override if configured, otherwise the checked project's declared `@biomejs/biome`, then the configured shared tool, then PATH when machine configuration is absent. The optional owner-only `~/.pi/toolchain.json` has this closed schema:
 
 ```json
-{"schemaVersion":1,"biome":{"sharedCommand":"/opt/homebrew/opt/biome/bin/biome","baselineVersion":"2.6.10"}}
+{"schemaVersion":1,"biome":{"sharedCommand":"/opt/homebrew/opt/biome/bin/biome","baselineVersion":"2.6.11"}}
 ```
 
 `overrideCommand` is an optional absolute executable path inside `biome`; it deliberately overrides project pins. `sharedCommand` is only a fallback. Configuration reads are bounded to 64 KiB, regular/no-follow, and reject unknown fields; paths are single absolute executables, never command strings with arguments. Missing selected executables, invalid configuration, invalid dependency ranges or broken declared installations are tool errors, with no silent version switching. `baselineVersion` reports drift; it does not rewrite dependencies or establish project compatibility.
