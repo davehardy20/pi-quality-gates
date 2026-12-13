@@ -10,6 +10,11 @@ import {
 	mapCompiledNodeTest,
 } from "./compiled-node-tests.js";
 import { createCompilerSelectionBudget } from "./compiler-selection.js";
+import {
+	createNodeTestOwnership,
+	literalNodeScriptTokens,
+	readTestManifest,
+} from "./node-test-ownership.js";
 import { routeVitestTests } from "./vitest-routing.js";
 import { discoverWorkspaceValidationProjects } from "./workspace-validation.js";
 
@@ -121,7 +126,7 @@ function readPackageJson(cwd: string): PackageJsonScripts | undefined {
 	const pkgPath = path.join(cwd, "package.json");
 	if (!fs.existsSync(pkgPath)) return undefined;
 	try {
-		return JSON.parse(fs.readFileSync(pkgPath, "utf8")) as PackageJsonScripts;
+		return readTestManifest(cwd) as PackageJsonScripts | undefined;
 	} catch {
 		return undefined;
 	}
@@ -138,7 +143,8 @@ function hasTestRunnerSettings(cwd: string): boolean {
 
 /**
  * Detect whether a TypeScript/JavaScript project runs tests with Vitest or
- * Node's built-in runner. Vitest wins when declared as a dependency; otherwise
+ * Node's built-in runner as the package fallback. Explicit scoped Node scripts
+ * can override individual entries in mixed packages. Vitest wins here when declared; otherwise
  * a `node --test` script selects the built-in runner. Anything ambiguous falls
  * back to Vitest so existing reviews are unchanged.
  */
@@ -156,73 +162,23 @@ export function detectTypeScriptTestFramework(
 	return "vitest";
 }
 
-/** Bounded literal argv parsing only: never evaluates shell/config text. */
-function literalNodeScriptTokens(script: string): string[] {
-	if (script.length > 16_384)
-		throw new Error("Node runtime script exceeds its bounded scope.");
-	const tokens: string[] = [];
-	let token = "";
-	let started = false;
-	let quote = "";
-	for (let i = 0; i < script.length; i++) {
-		const char = script[i];
-		if (quote === "'") {
-			if (char === "'") quote = "";
-			else token += char;
-			continue;
-		}
-		if (char === "\\") {
-			const next = script[++i];
-			if (!next || next === "\n" || next === "\r")
-				throw new Error("Unsupported Node runtime script escape.");
-			// Double quotes only consume shell-defined escapes; other backslashes
-			// remain literal. Outside quotes, escape the next literal character.
-			if (quote && !['"', "\\", "$", "`"].includes(next)) token += "\\";
-			token += next;
-			started = true;
-			continue;
-		}
-		if (
-			char === "$" ||
-			char === "`" ||
-			(!quote && /[;&|<>()#~\r\n]/.test(char))
-		)
-			throw new Error("Unsupported shell grammar in Node runtime script.");
-		if (quote) {
-			if (char === quote) quote = "";
-			else token += char;
-		} else if (char === "'" || char === '"') {
-			quote = char;
-			started = true;
-		} else if (/\s/.test(char)) {
-			if (started) tokens.push(token);
-			token = "";
-			started = false;
-		} else {
-			token += char;
-			started = true;
-		}
-	}
-	if (quote) throw new Error("Unterminated quote in Node runtime script.");
-	if (started) tokens.push(token);
-	return tokens;
-}
-
 /**
  * Detect the project runtime import to preserve on every `run_node_test`
  * call. JavaScript tests can import loader-dependent modules transitively.
  * Returns the script's `--import <spec>` (space or `=` form), or optionally
- * infers `"tsx"` when it is a devDependency. Does not infer `ts-node`, which uses
+ * infers `"tsx"` when it is a devDependency and no explicit declaration was selected.
+ * Does not infer `ts-node`, which uses
  * `--loader ts-node/esm`, or invent an import for projects with no configured
  * or inferred runtime (e.g. plain build-then-test projects).
  */
 export function detectNodeTestLoader(
 	cwd: string,
 	inferTsx = true,
+	selectedScript?: string,
 ): string | undefined {
 	const pkg = readPackageJson(cwd);
 	if (!pkg) return undefined;
-	const testScript = pkg.scripts?.test ?? "";
+	const testScript = selectedScript ?? pkg.scripts?.test ?? "";
 	if (/--(?:import|(?:experimental-)?loader)\b/.test(testScript)) {
 		const tokens = literalNodeScriptTokens(testScript);
 		if (!/^node(?:\.exe)?$/.test(path.basename(tokens[0] ?? "")))
@@ -257,7 +213,7 @@ export function detectNodeTestLoader(
 	const dev = pkg.devDependencies ?? {};
 	// Only tsx can be confidently surfaced for `--import`; ts-node registers via
 	// `--loader ts-node/esm` (a different mechanism), so it is not inferred here.
-	if (inferTsx && dev.tsx) return "tsx";
+	if (inferTsx && selectedScript === undefined && dev.tsx) return "tsx";
 	return undefined;
 }
 
@@ -501,18 +457,51 @@ function buildTestCommands(
 		case "typescript": {
 			const compilerSelectionBudget = createCompilerSelectionBudget();
 			const workspace = discoverWorkspaceValidationProjects(cwd);
+			const ownership = new Map<
+				string,
+				ReturnType<typeof createNodeTestOwnership>
+			>();
+			const selectNodeOwnership = (packageCwd: string, file: string) => {
+				let select = ownership.get(packageCwd);
+				if (!select) {
+					select = createNodeTestOwnership(packageCwd, workspace.root);
+					ownership.set(packageCwd, select);
+				}
+				const local = path
+					.relative(packageCwd, path.join(workspace.root, file))
+					.split(path.sep)
+					.join("/");
+				return select(local);
+			};
 			const packageDirs = [...workspace.packages].sort(
 				(a, b) => b.length - a.length,
 			);
 			const changedContexts = changedFiles.map((file) => {
 				const dir = packageDirs.find((dir) => file.startsWith(`${dir}/`));
 				const ownerCwd = dir ? path.join(workspace.root, dir) : workspace.root;
-				const runnerDir =
+				let runnerDir =
 					dir && hasTestRunnerSettings(ownerCwd) ? dir : undefined;
-				// Metadata-only packages still use the root-owned runner and loader.
-				const packageCwd = runnerDir ? ownerCwd : workspace.root;
-				const framework = detectTypeScriptTestFramework(packageCwd);
-				return { file, dir, runnerDir, packageCwd, framework };
+				// Metadata-only packages inherit the root unless a local Node declaration owns the entry.
+				let packageCwd = runnerDir ? ownerCwd : workspace.root;
+				let framework = detectTypeScriptTestFramework(packageCwd);
+				let nodeOwnership: ReturnType<
+					ReturnType<typeof createNodeTestOwnership>
+				>;
+				if (isJavaScriptTestEntry(file, "node-test")) {
+					if (dir && !runnerDir) {
+						nodeOwnership = selectNodeOwnership(ownerCwd, file);
+						if (nodeOwnership) {
+							runnerDir = dir;
+							packageCwd = ownerCwd;
+							framework = "node-test";
+						}
+					}
+					if (!nodeOwnership && framework === "vitest") {
+						nodeOwnership = selectNodeOwnership(packageCwd, file);
+						if (nodeOwnership) framework = "node-test";
+					}
+				}
+				return { file, dir, runnerDir, packageCwd, framework, nodeOwnership };
 			});
 			const changedTests = changedContexts.filter((test) =>
 				isJavaScriptTestEntry(test.file, test.framework),
@@ -547,14 +536,20 @@ function buildTestCommands(
 				const hasTsTests = changedTests.some(
 					(other) =>
 						other.packageCwd === test.packageCwd &&
+						other.framework === "node-test" &&
 						/\.(?:ts|tsx|mts|cts)$/.test(other.file),
 				);
 				const compiled =
 					test.framework === "node-test" &&
+					!test.nodeOwnership &&
 					hasCompiledNodeTests(test.packageCwd);
 				const loader =
-					test.framework === "node-test"
-						? detectNodeTestLoader(test.packageCwd, hasTsTests && !compiled)
+					test.framework === "node-test" && !test.nodeOwnership?.blockedReason
+						? detectNodeTestLoader(
+								test.packageCwd,
+								hasTsTests && !compiled,
+								test.nodeOwnership?.script,
+							)
 						: undefined;
 				const source = test.runnerDir
 					? path
@@ -589,6 +584,9 @@ function buildTestCommands(
 						? { prebuild: "tsc" as const, sourceFile: test.file }
 						: {}),
 					...route,
+					...(test.nodeOwnership?.blockedReason
+						? { blockedReason: test.nodeOwnership.blockedReason }
+						: {}),
 				});
 			}
 			if (
@@ -624,7 +622,10 @@ function buildTestCommands(
 			const framework = detectTypeScriptTestFramework(cwd);
 			const rootCompiled =
 				changedTests.some(
-					(test) => !test.runnerDir && test.framework === "node-test",
+					(test) =>
+						!test.runnerDir &&
+						test.framework === "node-test" &&
+						!test.nodeOwnership,
 				) && hasCompiledNodeTests(cwd);
 			const loader =
 				framework === "node-test"
@@ -648,7 +649,7 @@ function buildTestCommands(
 			const plan = makePlan(
 				"typescript",
 				runnerCommands,
-				`${discovery}. Filename selection is conservative; inspect project ` +
+				`${discovery}.${changedTests.some((test) => test.nodeOwnership) ? " Explicit literal Node script selectors own their matched entries; remaining Vitest entries keep their selected config." : ""} Filename selection is conservative; inspect project ` +
 					"configuration and relevant tests for helper/source changes. Run " +
 					"additional relevant entries with safe runners, including custom " +
 					"configured tests; do not execute config or package scripts directly." +
