@@ -64,6 +64,23 @@ describe("mixed package test ownership", () => {
 		expect(calls.find((c) => c.tool === "run_typecheck")).toBeDefined();
 		expect(calls.every((c) => c.timeoutMs === 300000)).toBe(true);
 	});
+	it.each([
+		"node --test --test-concurrency=4 test/*.test.mjs",
+		"node --test-concurrency=4 --test test/*.test.mjs",
+		"node --test --test-concurrency=1 -- test/*.test.mjs",
+		"node --test --test-concurrency=9007199254740991 test/*.test.mjs",
+	])("accepts scoped Node concurrency metadata: %s", (script) => {
+		const files = ["test/one.test.mjs", "test/vitest.test.ts"],
+			root = fixture({ test: "vitest run", native: script }, files);
+		const result = plan(root, files);
+		expect(result.blockedReason).toBeUndefined();
+		const calls = result.runnerCommands.filter((c) => c.scope === "targeted");
+		expect(calls.map((c) => [c.tool, c.args])).toEqual([
+			["run_node_test", [files[0]]],
+			["run_vitest", [files[1]]],
+		]);
+		expect(calls.every((c) => c.blockedReason === undefined)).toBe(true);
+	});
 	it("preserves selected named-script runtime and package-local paths in a workspace", () => {
 		const root = fixture({ test: "vitest run" }, []);
 		fs.writeFileSync(
@@ -236,6 +253,26 @@ describe("mixed package test ownership", () => {
 	});
 	it.each([
 		"node --test",
+		"node --test --test-concurrency=4",
+		"node --test --test-concurrency=4 --",
+		"node --test --test-concurrency=4 test",
+		"node --test --test-concurrency 4 test/*.test.mjs",
+		"node --test --test-concurrency= test/*.test.mjs",
+		"node --test --test-concurrency=0 test/*.test.mjs",
+		"node --test --test-concurrency=-1 test/*.test.mjs",
+		"node --test --test-concurrency=+4 test/*.test.mjs",
+		"node --test --test-concurrency=04 test/*.test.mjs",
+		"node --test --test-concurrency=1.5 test/*.test.mjs",
+		"node --test --test-concurrency=4e0 test/*.test.mjs",
+		"node --test --test-concurrency=Infinity test/*.test.mjs",
+		"node --test --test-concurrency=9007199254740992 test/*.test.mjs",
+		"node --test --test-concurrency=4junk test/*.test.mjs",
+		"node --test '--test-concurrency=4\n' test/*.test.mjs",
+		"node --test --test-concurrency=4 --test-concurrency=4 test/*.test.mjs",
+		"node --test --test-concurrency-force=4 test/*.test.mjs",
+		"node --test --test-concurrency=4 --unknown test/*.test.mjs",
+		"node --test --test-concurrency=4 ../*.test.mjs",
+		"node --test --test-concurrency=4 test/*.test.mjs && echo unsafe",
 		"node --test --loader ts-node/esm test/*.test.mjs",
 		"node --test ../*.test.mjs",
 		"node --test --import ./one.mjs --import ./two.mjs test/*.test.mjs",
