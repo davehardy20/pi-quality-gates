@@ -106,6 +106,7 @@ export function createNodeTestOwnership(
 		}
 		if (!/^node(?:\.exe)?$/.test(path.basename(tokens[0] ?? ""))) continue;
 		let testing = false;
+		let concurrencySeen = false;
 		const imports: string[] = [];
 		let selectors: string[] = [];
 		let invalid = false;
@@ -114,6 +115,18 @@ export function createNodeTestOwnership(
 			if (token === "--test") {
 				if (testing) invalid = true;
 				testing = true;
+				continue;
+			}
+			if (token.startsWith("--test-concurrency=")) {
+				const value = token.slice("--test-concurrency=".length);
+				// Ownership metadata only; safe runners control execution concurrency.
+				if (
+					concurrencySeen ||
+					!/^[1-9][0-9]*$/.test(value) ||
+					!Number.isSafeInteger(Number(value))
+				)
+					invalid = true;
+				concurrencySeen = true;
 				continue;
 			}
 			if (token === "--import" || token.startsWith("--import=")) {
