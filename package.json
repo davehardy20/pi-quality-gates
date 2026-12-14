@@ -47,7 +47,7 @@
 	"dependencies": {
 		"ignore": "^7.0.17",
 		"markdownlint": "^0.42.2",
-		"minimatch": "^11.0.10",
+		"minimatch": "^11.0.12",
 		"semver": "^7.8.6",
 		"vscode-jsonrpc": "^10.0.2",
 		"yaml": "^2.7.1"
@@ -76,12 +76,12 @@
 		"@biomejs/biome": "2.6.11",
 		"@earendil-works/pi-ai": "1.9.1",
 		"@earendil-works/pi-coding-agent": "1.9.1",
-		"@stryker-mutator/core": "^9.6.1",
-		"@stryker-mutator/vitest-runner": "^9.6.1",
-		"@types/node": "^24.7.2",
+		"@stryker-mutator/core": "^10.1.1",
+		"@stryker-mutator/vitest-runner": "^10.1.1",
+		"@types/node": "^26.6.12",
 		"@types/semver": "7.8.0",
 		"@vitest/coverage-v8": "5.1.2",
-		"typebox": "^1.1.24",
+		"typebox": "^1.4.9",
 		"typescript": "^5.9.3",
 		"vitest": "5.1.2"
 	},

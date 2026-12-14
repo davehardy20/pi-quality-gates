@@ -4,6 +4,7 @@
 	"plugins": ["@stryker-mutator/vitest-runner"],
 	"vitest": {
 		"configFile": "vitest.config.ts",
+		"pool": "forks",
 		"related": false
 	},
 	"reporters": ["clear-text", "progress"],
