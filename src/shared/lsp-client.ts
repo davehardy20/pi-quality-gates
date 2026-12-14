@@ -306,13 +306,18 @@ export class LSPClient {
 				if (typeof value.version === "number" && value.version !== version)
 					return;
 				const valid =
-					Number.isSafeInteger(value.version) &&
+					(value.version === undefined ||
+						Number.isSafeInteger(value.version)) &&
 					Array.isArray(value.diagnostics) &&
 					value.diagnostics.length <= 2000 &&
 					value.diagnostics.every(isDiagnostic);
 				const current = valid ? (value.diagnostics as LSPDiagnostic[]) : [];
 				publications.set(file, {
-					version: valid ? (value.version as number) : null,
+					// Versionless diagnostics can be displayed, but cannot prove freshness.
+					version:
+						valid && Number.isSafeInteger(value.version)
+							? (value.version as number)
+							: null,
 					diagnostics: current,
 					receivedAt: Date.now(),
 				});
