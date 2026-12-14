@@ -32,7 +32,10 @@ Mixed Node/Vitest packages retain per-file ownership during validation planning.
 Supported literal `node --test` scripts in the owning package can claim marked
 test entries through explicit package-relative file/glob selectors, even when
 Vitest is a dependency. The selected declaration's single `--import` runtime is
-preserved. An explicit declaration without an import stays native; neighbouring
+preserved. A single `--test-concurrency=N` option is accepted when `N` is a
+canonical positive decimal safe integer. This is ownership metadata only; safe
+runners control execution concurrency. Split-form values remain unsupported.
+An explicit declaration without an import stays native; neighbouring
 Node or Vitest TypeScript files cannot add an inferred loader. Named child-package
 Node declarations are checked before inheriting root runner settings, even when
 the child has no `scripts.test` or local Vitest dependency. Other entries retain
