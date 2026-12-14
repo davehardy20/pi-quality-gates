@@ -166,7 +166,7 @@ bridge** binds `reviewer.ts` to `reviewer-sdk-spawn.ts`, which starts the fixed
 `reviewer-sdk-worker.mjs` in a Node child against the trusted installed Pi 1.3.0,
 1.7.0, 1.9.0, 1.9.1 or 1.10.0 SDK. These are exact allowed versions, not a minimum or wildcard;
 unknown revisions fail before credentials or SDK imports. The development
-dependency in this repository pins 1.7.0 exactly, and Node's minimum is
+dependency in this repository pins 1.9.1 exactly, and Node's minimum is
 22.19.0. Pi 1.8.0 and untested patches such as 1.9.2 and 1.10.1 are not admitted;
 prerelease and build-metadata variants are not admitted either. The optional
 `npm run test:sdk-compat` contract checks a trusted installation selected by
