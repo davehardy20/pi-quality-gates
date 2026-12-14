@@ -8,7 +8,7 @@ function readJson(path: string) {
 const manifest = readJson("../package.json");
 const lock = readJson("../package-lock.json");
 // Keep this audited candidate explicit; review the graph again when updating it.
-const version = "4.1.12";
+const version = "5.1.2";
 
 function resolvedPackages(name: string): [string, { version?: string }][] {
 	return Object.entries(lock.packages).filter(
