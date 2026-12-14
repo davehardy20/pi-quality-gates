@@ -18,3 +18,17 @@ updates:
       pi-sdk:
         patterns:
           - "@earendil-works/pi-*"
+      stryker:
+        patterns:
+          - "@stryker-mutator/*"
+      routine-updates:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - vitest
+          - "@vitest/*"
+          - "@earendil-works/pi-*"
+          - "@stryker-mutator/*"
+        update-types:
+          - minor
+          - patch

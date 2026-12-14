@@ -14,7 +14,7 @@ npm run mutation    # stryker run — mutation testing (see below)
 npm run audit       # npm audit --audit-level=high — enforced in CI when a lockfile exists
 ```
 
-**Stryker mutation testing**: `stryker.config.json` runs the Vitest runner against `src/**/*.ts` (per-test coverage analysis, thresholds 60/80, no `break`). It is expensive (full suite per mutant) — run it locally for targeted CRAP-risk work, not on every change. It ignores `dist`, `coverage`, `node_modules`, `.seeds/**` and `.omo/**`.
+**Stryker mutation testing**: `stryker.config.json` runs the Vitest runner against `src/**/*.ts` (per-test coverage analysis, thresholds 60/80, no `break`). Its explicit `forks` pool matches ordinary Vitest's process isolation: the managed-LSP fixtures change `HOME`, and Node's native home-directory lookup does not follow worker-thread environment changes. Stryker's default thread pool can therefore read the real host registry instead of the fixture registry. Retain the fork pool and the fixture's fresh-diagnostic assertions. Mutation testing is expensive (full suite per mutant) — run it locally for targeted CRAP-risk work, not on every change. It ignores `dist`, `coverage`, `node_modules`, `.seeds/**` and `.omo/**`.
 
 Formatting/linting is via Biome **2.6.11** (exact package pin and matching `/biome.json` schema); the `npm run lint` script runs `biome check src test`, checking the whole `src`/`test` trees — the same scope CI checks. PR-review Biome validation is not this gate: review proposes `run_biome` over the existing changed supported JS/TS/JSON/JSONC files, scoped by the repository's own Biome `files.includes` (see [Biome scope in PR-review validation](review-biome-scope.md)). Required typechecking stays whole-project per discovered `tsconfig.json`. The owner shared baseline belongs in `~/.pi/toolchain.json`; declared project dependencies retain precedence unless an owner override is explicit. Inspect persisted tool provenance when diagnosing contradictory results.
 
@@ -24,7 +24,9 @@ Markdown formatting stays with markdownlint; Biome's new Markdown formatter is d
 
 ### Dependency update policy
 
-Dependabot proposes weekly dependency updates, with Vitest/coverage and Pi SDK packages grouped so their versions stay paired. TypeScript major version updates are ignored until a separate migration is qualified: TypeScript 7.0 removes the JavaScript compiler API used by the compiled-Node, Biome-resolution and reviewer-SDK fixtures. Keep the current TypeScript 5.9 compiler and its API coverage rather than removing those tests to accept an incompatible bump. Patch/minor updates and security alerts remain enabled.
+Dependabot proposes weekly dependency updates, with separate Vitest/coverage, Pi SDK and Stryker groups so coupled packages stay together, including major updates. Stryker's Vitest runner requires the matching core version; qualify upgrades together with a targeted mutation run. Other minor/patch updates share the `routine-updates` group; their major updates remain individual review items. The five-PR limit bounds simultaneous version-update PRs, not the lifetime number: more proposals can appear after an earlier batch is merged or closed. Future grouped update PRs are expected while weekly monitoring is enabled.
+
+TypeScript major version updates are ignored until a separate migration is qualified: TypeScript 7.0 removes the JavaScript compiler API used by the compiled-Node, Biome-resolution and reviewer-SDK fixtures. Keep the current TypeScript 5.9 compiler and its API coverage rather than removing those tests to accept an incompatible bump. Patch/minor updates and security alerts remain enabled.
 
 ### Optional SDK authentication contract
 
@@ -70,7 +72,7 @@ Managed Ruff qualification is a required step of the existing Node CI job. It in
 
 - **Vitest 5.1.2** with matching **@vitest/coverage-v8 5.1.2** — both packages are pinned exactly. All tests use explicit imports: `import { describe, expect, it } from "vitest"` (with `vi` for mocking).
 - Globals are available via `tsconfig.json` types: `["node", "vitest/globals"]`, but explicit imports are used everywhere.
-- Config: `/vitest.config.ts` — Node environment, no aliases or coverage settings. Retains all Vitest defaults and explicitly excludes `**/dist/**` and `.seeds/**`; Vitest 4 no longer excludes `dist` by default.
+- Config: `/vitest.config.ts` — Node environment, no aliases or coverage settings. Retains all Vitest defaults and explicitly excludes `**/dist/**`, `.seeds/**` and `**/.stryker-tmp/**`; Vitest 4 no longer excludes `dist` by default. Leftover Stryker sandboxes must not duplicate or execute copied tests during ordinary runs.
 
 `test/review-brief.test.ts` covers strict explicit/prepared/context precedence,
 branch history limits, honest unknowns, UTF-8 bounds and literal hostile data.

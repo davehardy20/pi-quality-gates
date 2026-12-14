@@ -18,10 +18,13 @@ const legitimateFiles = [
 	"packages/widget/test/widget.spec.js",
 	"src/nested/component.test.tsx",
 	".seeds-like/legitimate.test.ts",
+	".stryker-tmp-like/legitimate.test.ts",
 ];
 const archivedFiles = [
 	".seeds/drafts/dependency-backup/vendor.test.js",
 	".seeds/drafts/saved-worktree/test/old.test.ts",
+	".stryker-tmp/sandbox-copy/test/copied.test.ts",
+	"packages/widget/.stryker-tmp/sandbox-copy/test/copied.test.ts",
 ];
 const defaultExcludedFiles = [
 	"node_modules/dependency/vendor.test.ts",
@@ -33,7 +36,7 @@ const defaultExcludedFiles = [
 const fixtureSource = 'throw new Error("Discovery imported a test fixture");\n';
 
 describe("Vitest discovery", () => {
-	it("ignores archived Seeds tests without hiding legitimate project tests", async () => {
+	it("ignores archived and mutation sandbox tests without hiding project tests", async () => {
 		const root = await mkdtemp(
 			join(await realpath(tmpdir()), "quality-gates-discovery-"),
 		);
