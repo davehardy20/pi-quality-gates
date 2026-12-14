@@ -22,6 +22,10 @@ Runtime: Node **>=22.19.0** (`package.json` engines). Development dependencies p
 
 Markdown formatting stays with markdownlint; Biome's new Markdown formatter is disabled so it does not rewrite review templates. Preserve the lockfile's existing two-space indentation when updating dependencies. Biome treats lockfiles as protected files and cannot format them, even with an explicit path or formatter override.
 
+### Dependency update policy
+
+Dependabot proposes weekly dependency updates, with Vitest/coverage and Pi SDK packages grouped so their versions stay paired. TypeScript major version updates are ignored until a separate migration is qualified: TypeScript 7.0 removes the JavaScript compiler API used by the compiled-Node, Biome-resolution and reviewer-SDK fixtures. Keep the current TypeScript 5.9 compiler and its API coverage rather than removing those tests to accept an incompatible bump. Patch/minor updates and security alerts remain enabled.
+
 ### Optional SDK authentication contract
 
 `test/reviewer-sdk-auth-check.test.ts` runs the contract script against fabricated SDK modules only; ordinary Vitest never imports an installed SDK for this coverage.
