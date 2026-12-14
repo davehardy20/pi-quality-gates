@@ -18,9 +18,13 @@ npm run audit       # npm audit --audit-level=high — enforced in CI when a loc
 
 Formatting/linting is via Biome **2.6.11** (exact package pin and matching `/biome.json` schema); the `npm run lint` script runs `biome check src test`, checking the whole `src`/`test` trees — the same scope CI checks. PR-review Biome validation is not this gate: review proposes `run_biome` over the existing changed supported JS/TS/JSON/JSONC files, scoped by the repository's own Biome `files.includes` (see [Biome scope in PR-review validation](review-biome-scope.md)). Required typechecking stays whole-project per discovered `tsconfig.json`. The owner shared baseline belongs in `~/.pi/toolchain.json`; declared project dependencies retain precedence unless an owner override is explicit. Inspect persisted tool provenance when diagnosing contradictory results.
 
-Runtime: Node **>=22.19.0** (`package.json` engines). Development dependencies pin `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` at exact **1.7.0**; the reviewer SDK admission list accepts exact 1.3.0, 1.7.0, 1.9.0, 1.9.1 or 1.10.0 installations (see [PR Gate](pr-gate.md)). `package.json` also carries npm `overrides` (cross-spawn, minimatch, katex, qs) to keep the audit graph clean — CI enforces `npm run audit` when a lockfile is present, so keep overrides in sync with any dependency bump.
+Runtime: Node **>=22.19.0** (`package.json` engines). Development dependencies pin `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` at exact **1.9.1**; the reviewer SDK admission list accepts exact 1.3.0, 1.7.0, 1.9.0, 1.9.1 or 1.10.0 installations (see [PR Gate](pr-gate.md)). `package.json` also carries npm `overrides` (cross-spawn, minimatch, katex, qs) to keep the audit graph clean — CI enforces `npm run audit` when a lockfile is present, so keep overrides in sync with any dependency bump.
 
 Markdown formatting stays with markdownlint; Biome's new Markdown formatter is disabled so it does not rewrite review templates. Preserve the lockfile's existing two-space indentation when updating dependencies. Biome treats lockfiles as protected files and cannot format them, even with an explicit path or formatter override.
+
+### Dependency update policy
+
+Dependabot proposes weekly dependency updates, with Vitest/coverage and Pi SDK packages grouped so their versions stay paired. TypeScript major version updates are ignored until a separate migration is qualified: TypeScript 7.0 removes the JavaScript compiler API used by the compiled-Node, Biome-resolution and reviewer-SDK fixtures. Keep the current TypeScript 5.9 compiler and its API coverage rather than removing those tests to accept an incompatible bump. Patch/minor updates and security alerts remain enabled.
 
 ### Optional SDK authentication contract
 
@@ -64,7 +68,7 @@ Managed LSP tests use the same `host-node-tool-cases.json` conformance fixture a
 
 Managed Ruff qualification is a required step of the existing Node CI job. It installs `ruff==0.17.7` as a test dependency into a venv outside the checkout, locates its actual native payload using official distribution metadata (`scripts/locate-native-ruff.py`), and runs `node scripts/ruff-native-smoke.mjs /absolute/native/ruff` after building. The smoke verifies actual native identity before registering it, findings/clean/tool errors, project required-version policy, baseline drift, persisted provenance and both identical-custom/default routing orders. It does not install or upgrade runtime tools. Locally, use a trusted native Ruff0.17.7 payload for this command. Unit regressions cover absent/invalid/new registries, inert future metadata, owner/file modes, project aliases, script rejection, cancellation and legacy custom execution.
 
-- **Vitest 4.1.12** with matching **@vitest/coverage-v8 4.1.12** — both packages are pinned exactly. All tests use explicit imports: `import { describe, expect, it } from "vitest"` (with `vi` for mocking).
+- **Vitest 5.1.2** with matching **@vitest/coverage-v8 5.1.2** — both packages are pinned exactly. All tests use explicit imports: `import { describe, expect, it } from "vitest"` (with `vi` for mocking).
 - Globals are available via `tsconfig.json` types: `["node", "vitest/globals"]`, but explicit imports are used everywhere.
 - Config: `/vitest.config.ts` — Node environment, no aliases or coverage settings. Retains all Vitest defaults and explicitly excludes `**/dist/**` and `.seeds/**`; Vitest 4 no longer excludes `dist` by default.
 

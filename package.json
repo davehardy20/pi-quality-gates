@@ -45,11 +45,11 @@
 		"test:evaluation-backend": "npm run build && node --test scripts/reviewer-evaluation-backend-check.mjs"
 	},
 	"dependencies": {
-		"ignore": "^6.0.0",
+		"ignore": "^7.0.17",
 		"markdownlint": "^0.42.2",
 		"minimatch": "^11.0.10",
 		"semver": "^7.8.6",
-		"vscode-jsonrpc": "^8.2.1",
+		"vscode-jsonrpc": "^10.0.2",
 		"yaml": "^2.7.1"
 	},
 	"peerDependencies": {
@@ -74,16 +74,16 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
-		"@earendil-works/pi-ai": "1.7.0",
-		"@earendil-works/pi-coding-agent": "1.7.0",
+		"@earendil-works/pi-ai": "1.9.1",
+		"@earendil-works/pi-coding-agent": "1.9.1",
 		"@stryker-mutator/core": "^9.6.1",
 		"@stryker-mutator/vitest-runner": "^9.6.1",
 		"@types/node": "^24.7.2",
 		"@types/semver": "7.8.0",
-		"@vitest/coverage-v8": "4.1.12",
+		"@vitest/coverage-v8": "5.1.2",
 		"typebox": "^1.1.24",
 		"typescript": "^5.9.3",
-		"vitest": "4.1.12"
+		"vitest": "5.1.2"
 	},
 	"pi": {
 		"extensions": [
