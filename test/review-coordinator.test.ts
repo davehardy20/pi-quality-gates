@@ -256,6 +256,10 @@ describe("createReviewCoordinator (shared by /pr-review and pr_review)", () => {
 		expect((sent?.[0] as SentMessage | undefined)?.content ?? "").toContain(
 			"PR review started",
 		);
+		expect((sent?.[0] as SentMessage | undefined)?.content ?? "").toMatch(
+			/Start time: \d{2}:\d{2}\./,
+		);
+		expect(result.message).toMatch(/Start time: \d{2}:\d{2}\./);
 	});
 
 	it("treats an explicit baseRef as an intentional re-review even when already-passed", () => {
