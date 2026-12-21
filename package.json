@@ -74,8 +74,8 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
-		"@earendil-works/pi-ai": "1.9.1",
-		"@earendil-works/pi-coding-agent": "1.9.1",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-coding-agent": "1.10.0",
 		"@stryker-mutator/core": "^10.1.1",
 		"@stryker-mutator/vitest-runner": "^10.1.1",
 		"@types/node": "^26.6.12",
