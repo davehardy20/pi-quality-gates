@@ -191,6 +191,13 @@ export function createReviewCoordinator(
 			/* UI delivery is not lifecycle authority. */
 		}
 	}
+	/** Local 24h start timestamp, e.g. "16:37", for kickoff messages. */
+	function formatStartTime(at: number): string {
+		const when = new Date(at);
+		const h = `${when.getHours()}`.padStart(2, "0");
+		const m = `${when.getMinutes()}`.padStart(2, "0");
+		return `${h}:${m}`;
+	}
 	function send(
 		message: Parameters<ExtensionAPI["sendMessage"]>[0],
 		triggerTurn: boolean,
@@ -499,7 +506,7 @@ export function createReviewCoordinator(
 				send(
 					{
 						customType: "pr-review-status",
-						content: `PR review started for HEAD ${headSha}${baseRef ? ` against ${baseRef}` : ""}. This runs in the background and may take several minutes.`,
+						content: `PR review started for HEAD ${headSha}${baseRef ? ` against ${baseRef}` : ""}. This runs in the background and may take several minutes. Start time: ${formatStartTime(run.snapshot.startedAt)}.`,
 						details: {
 							headSha,
 							baseRef: baseRef ?? null,
@@ -572,7 +579,7 @@ export function createReviewCoordinator(
 				return {
 					...base,
 					status: "started",
-					message: `PR review started for HEAD ${headSha} via ${origin === "tool" ? "pr_review" : "/pr-review"}. It runs in the background through the configured reviewer bridge. Do NOT publish yet — wait for pr-review-pass and verify its HEAD.`,
+					message: `PR review started for HEAD ${headSha} via ${origin === "tool" ? "pr_review" : "/pr-review"}. It runs in the background through the configured reviewer bridge. Do NOT publish yet — wait for pr-review-pass and verify its HEAD. Start time: ${formatStartTime(run.snapshot.startedAt)}.`,
 					started: true,
 					startedAt: run.snapshot.startedAt,
 					runId: run.snapshot.runId,
