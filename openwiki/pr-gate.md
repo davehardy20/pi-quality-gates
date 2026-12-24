@@ -310,9 +310,14 @@ base. The parent process's environment is unchanged.
 The worker emits a report only after a nonempty completed assistant answer and
 awaited disposal; earlier PASS text cannot survive a failed or unfinished answer.
 `reviewer.ts` retains bounded supervision, cancellation and confirmed-close checks.
-Only confirmed successful termination allows deletion of the private directory;
-failures retain diagnostics, and unconfirmed closure retains the PID/root.
-Worker diagnostics retain bounded error causes after credential redaction, before
+Confirmed close removes the owned prompt directory even when the review fails;
+failures retain their separately written diagnostics, and unconfirmed closure keeps
+the prompt PID/root with cleanup attached until closure can be confirmed. The SDK
+launcher likewise removes its `qgr-*` bootstrap root on every exit once a child has
+closed or never spawned, retains it only while a child's closure is unconfirmed
+(with cleanup attached to the pending result), and leaves evaluation roots owned by
+their cleanup capability until discarded. Worker diagnostics retain bounded error
+causes after credential redaction, before
 truncation. No stack, prompt, auth store or environment dump is logged.
 
 Provider fallback uses a correlated `reviewer_retryable_failure` v1 control
