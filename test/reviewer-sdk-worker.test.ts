@@ -557,7 +557,7 @@ function supervisedFixture(
 	options: Parameters<typeof fixture>[0] = {},
 	launcherDeps: Pick<
 		SdkReviewerLauncherDependencies,
-		"evaluation" | "removeEvaluationRoot"
+		"evaluation" | "removeEvaluationRoot" | "bootstrapTemporaryRoot"
 	> = {},
 	selfReview?: {
 		files: string[];
@@ -817,6 +817,63 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 		expect(result[PENDING_REVIEW_CLEANUP]).toBeUndefined();
 		expect(result.sidecarPath).toBeUndefined();
 	});
+	it("removes the owned bootstrap root when a post-bootstrap refusal never spawns a child", async () => {
+		const temporary = realpathSync(
+			mkdtempSync(join(tmpdir(), "qg-bootstrap-")),
+		);
+		roots.push(temporary);
+		const f = supervisedFixture(
+			false,
+			{},
+			{ bootstrapTemporaryRoot: () => temporary },
+		);
+		f.spawnProcess.mockImplementation(() => {
+			throw new Error("fixture spawn refused before child creation");
+		});
+		const result = await f.run();
+		expect(result.report).toBeNull();
+		expect(readdirSync(temporary)).toEqual([]);
+		if (result.sidecarPath) roots.push(result.sidecarPath);
+	});
+	it("retains the owned bootstrap root until an unconfirmed timeout close and removes it afterwards", async () => {
+		vi.useFakeTimers();
+		try {
+			const f = supervisedFixture();
+			f.config.timeoutMs = 1000;
+			const child = Object.assign(new EventEmitter(), {
+				stdout: new EventEmitter(),
+				stderr: new EventEmitter(),
+				pid: 12345,
+				kill: vi.fn(() => true),
+			});
+			let root = "";
+			let spawned: () => void = () => {};
+			const didSpawn = new Promise<void>((resolve) => {
+				spawned = resolve;
+			});
+			f.spawnProcess.mockImplementation((_command, args = []) => {
+				root = dirname(dirname(args?.at(-1) ?? ""));
+				roots.push(root);
+				spawned();
+				return child as unknown as ChildProcess;
+			});
+			const pending = f.run();
+			await didSpawn;
+			await vi.advanceTimersByTimeAsync(11_000);
+			const result = await pending;
+			expect(result.timedOut).toBe(true);
+			expect(result.terminationConfirmed).toBe(false);
+			expect(result.report).toBeNull();
+			expect(existsSync(root)).toBe(true);
+			const cleanup = result[PENDING_REVIEW_CLEANUP];
+			expect(cleanup).toBeInstanceOf(Promise);
+			child.emit("close", null, "SIGKILL");
+			await cleanup;
+			expect(existsSync(root)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it.each([false, true])(
 		"private evaluator holds exact roots until actual close (cleanupFails=%s)",
 		async (cleanupFails) => {
@@ -985,7 +1042,10 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			);
 			const controller = new AbortController();
 			let observed = false;
+			let root = "";
 			f.spawnProcess.mockImplementation((...args) => {
+				const argv = args[1] as string[] | undefined;
+				root = dirname(dirname(argv?.at(-1) ?? ""));
 				const child = spawn(...args);
 				child.stdout?.on("data", (chunk) => {
 					if (String(chunk).includes(`fixture_${stage}_started`)) {
@@ -997,7 +1057,9 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 			});
 			const result = await f.run(controller.signal);
 			if (result.sidecarPath) roots.push(result.sidecarPath);
-			roots.push(importEnvironment(f.log).agentDir);
+			roots.push(root);
+			expect(root).not.toBe("");
+			expect(existsSync(root)).toBe(false);
 			expect(observed).toBe(true);
 			expect(result.report).toBeNull();
 			expect(result.retryableProviderFailure).toBeUndefined();
@@ -1371,7 +1433,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 	);
 
 	it.skipIf(process.platform === "win32")(
-		"retains private diagnostics and the short worker root on failure with a long ambient TMPDIR",
+		"retains private diagnostics outside the long ambient TMPDIR and removes the short worker root on failure",
 		async () => {
 			const f = supervisedFixture(false, {
 				failure: { stage: "create-session", message: "fixed SDK failure" },
@@ -1399,7 +1461,7 @@ describe("supervised SDK route using only owned fabricated SDK modules", () => {
 					expect.objectContaining({ message: "fixed SDK failure" }),
 				]),
 			});
-			expect(lstatSync(observed.agentDir).mode & 0o7777).toBe(0o700);
+			expect(existsSync(observed.agentDir)).toBe(false);
 			expect(Buffer.byteLength(observed.agentDir, "utf8")).toBeLessThanOrEqual(
 				32,
 			);

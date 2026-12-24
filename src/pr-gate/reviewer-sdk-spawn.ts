@@ -171,6 +171,8 @@ export interface SdkReviewerLauncherDependencies {
 	resolveSdkRoot?: () => string;
 	spawnProcess?: typeof spawn;
 	bootstrapRoot?: string;
+	/** Fixture seam for the parent of the owned bootstrap root; the short-path bound still applies. */
+	bootstrapTemporaryRoot?: () => string;
 	/** Owner-only optional evaluator; no public/repository/model configuration. */
 	evaluation?: "bounded-v1";
 	removeEvaluationRoot?: typeof rm;
@@ -250,7 +252,6 @@ export function createSdkReviewerLauncher(
 			let exitSignal: string | null = null;
 			let fault = false;
 			let identity: SdkObservedStartupIdentity | undefined;
-			let completed = false;
 			let retryableFailure: RetryableProviderFailureKind | undefined;
 			let assistantOutputObserved = false;
 			let actualClose!: () => void;
@@ -260,8 +261,42 @@ export function createSdkReviewerLauncher(
 			let evaluationObservation: EvaluationObservation | undefined;
 			let ownedCleanup: { discard(): Promise<void> } | undefined;
 			let priorCleanup: Promise<void> | undefined;
+			let rootCleanup: Promise<void> | undefined;
 			const finish = (value: ReviewerResult) =>
-				evaluating ? finishEvaluation(value) : value;
+				evaluating ? finishEvaluation(value) : finishClosed(value);
+			const discardRoot = (): Promise<void> => {
+				const target = root;
+				if (!target) return Promise.resolve();
+				if (!rootCleanup) {
+					rootCleanup = (async () => {
+						if (child && !confirmedClose) await eventualClose;
+						await rm(target, { recursive: true, force: true }).catch(() => {});
+						if (root === target) root = undefined;
+					})();
+				}
+				return rootCleanup;
+			};
+			async function finishClosed(
+				value: ReviewerResult,
+			): Promise<ReviewerResult> {
+				const target = root;
+				if (!target) return value;
+				const { sidecarPath, ...withoutRootSidecar } = value;
+				const result: ReviewerResult =
+					sidecarPath === target ? withoutRootSidecar : value;
+				const cleanup = discardRoot();
+				if (child && !confirmedClose) {
+					const prior = result[PENDING_REVIEW_CLEANUP];
+					return {
+						...result,
+						[PENDING_REVIEW_CLEANUP]: prior
+							? Promise.all([prior, cleanup]).then(() => {})
+							: cleanup,
+					};
+				}
+				await cleanup;
+				return result;
+			}
 			async function finishEvaluation(
 				value: ReviewerResult,
 			): Promise<ReviewerResult> {
@@ -521,7 +556,11 @@ export function createSdkReviewerLauncher(
 				// Leave room for validation fixtures' nested Unix socket paths, even
 				// when the caller's platform TMPDIR is already close to their limit.
 				const temporary = realpathSync(
-					process.platform === "win32" ? tmpdir() : "/tmp",
+					deps.bootstrapTemporaryRoot
+						? deps.bootstrapTemporaryRoot()
+						: process.platform === "win32"
+							? tmpdir()
+							: "/tmp",
 				);
 				root = realpathSync(await mkdtemp(join(temporary, "qgr-")));
 				if (evaluating) {
@@ -809,15 +848,6 @@ export function createSdkReviewerLauncher(
 				)
 					return finish({
 						...result,
-						...(!confirmedClose && !evaluating
-							? {
-									[PENDING_REVIEW_CLEANUP]: (
-										result[PENDING_REVIEW_CLEANUP] ?? eventualClose
-									).then(async () => {
-										if (root) await rm(root, { recursive: true, force: true });
-									}),
-								}
-							: {}),
 						[TERMINAL_ASSESSMENT]: undefined,
 						report: null,
 						stderr:
@@ -838,7 +868,6 @@ export function createSdkReviewerLauncher(
 				});
 				if (retryableFailure) {
 					const accepted = result.report === null && !assistantOutputObserved;
-					completed = accepted;
 					return finish({
 						...result,
 						[TERMINAL_ASSESSMENT]: undefined,
@@ -849,7 +878,6 @@ export function createSdkReviewerLauncher(
 							: undefined,
 					});
 				}
-				completed = result.report !== null;
 				return finish({
 					...result,
 					report:
@@ -878,21 +906,13 @@ export function createSdkReviewerLauncher(
 					stderr: `Closed SDK reviewer refused (${phase}).`,
 					command: "[closed SDK reviewer; payload omitted]",
 					sidecarPath: root,
-					...(child && !confirmedClose && !evaluating
-						? {
-								[PENDING_REVIEW_CLEANUP]: eventualClose.then(async () => {
-									if (root) await rm(root, { recursive: true, force: true });
-								}),
-							}
-						: {}),
 					...(child
 						? { terminationConfirmed: confirmedClose, pid: child.pid }
 						: {}),
 				});
 			} finally {
-				if (root && completed && confirmedClose && !evaluating) {
-					await rm(root, { recursive: true, force: true }).catch(() => {});
-				}
+				if (root && !evaluating && (!child || confirmedClose))
+					await discardRoot();
 			}
 		};
 }
