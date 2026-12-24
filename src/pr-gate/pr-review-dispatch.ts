@@ -812,6 +812,7 @@ export function createPrReviewDispatch(
 				runId,
 				requiredValidationRequests,
 				files: changedFiles,
+				changedPaths: unfilteredChangedFiles,
 				cwd,
 				config: reviewConfig,
 				filterOptions,

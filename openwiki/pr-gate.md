@@ -256,6 +256,26 @@ captured commit rather than the live worktree:
   Parent-selected auth goes to the reviewer over explicit private IPC,
   as described under [Reviewer engine](#reviewer-engine).
 
+#### Self-review of the repository that registers the reviewer tools
+
+`src/pr-gate/reviewer-sdk-spawn.ts` refuses a review checkout that contains the
+registered safe-tools root or the SDK root, because the closed reviewer would
+otherwise load its own runtime out of the tree it is judging. Containment alone
+is useless for the repositories the gate exists to protect: the review cwd sits
+outside the source repository, while `sourceCwd` is that repository and is also
+where the tools are registered from. Two separate rules then apply. An SDK that
+lives inside the reviewed repository is always refused; no diff rule can establish
+that the reviewer is not running SDK code from the tree under review. The
+registered tool root is refused only when the change under review touches
+`<package>/src/extensions/`, the directory those tools are loaded from, so a
+captured self-review remains possible while the change cannot supply the
+reviewer's tools. Admission reads the unfiltered changed-path inventory
+(`changedPaths` on the attempt), never the filter-reduced `files` list, because
+`.pi/reviewer.skip` entries could otherwise hide a tool-source change. That rule
+is deliberately coarse (the whole tool-source directory rather than an import
+closure) so it errs towards refusal, and a change that trips it falls back to the
+external reviewer instead of an ungated local review.
+
 Required validation is machine-owned: structured planner calls become a captured
 manifest, and supervised native results must reconcile before dispatch may
 stamp. Markdown remains readable but cannot authorize required calls. See

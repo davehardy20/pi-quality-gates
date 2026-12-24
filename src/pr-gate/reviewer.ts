@@ -141,6 +141,10 @@ export interface ReviewerAttemptInput {
   requiredValidationRequests?: readonly { tool: string; params: unknown }[];
   /** Original repository authority when execution uses an owned captured checkout. */
   sourceCwd?: string;
+  /** Unfiltered changed-path inventory for the review range. Review filters may
+   * hide paths from `files`, so admission rules that must observe every changed
+   * path read this instead of the filtered list. */
+  changedPaths?: readonly string[];
   task: string;
   reviewBrief?: OwnerReviewBrief;
   files: string[];
