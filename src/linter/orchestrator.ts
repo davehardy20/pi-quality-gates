@@ -414,6 +414,10 @@ export function createLinterOrchestrator(
 		if (validatingFiles.has(file))
 			editVersions.set(file, (editVersions.get(file) ?? 0) + 1);
 	}
+	// Baseline of the bytes each file's latest verdict was computed from. Editor
+	// tools queue their own files, so this map is what catches edits that arrive
+	// without a tool event: a bash formatter, an external editor, a git operation.
+	const verifiedStats = new Map<string, { mtimeMs: number; size: number }>();
 	const unresolved = new Map<
 		string,
 		{
@@ -857,6 +861,26 @@ export function createLinterOrchestrator(
 		const checked = result.checkedFiles ?? filesToLint;
 		const verifiedClean =
 			result.cleanFiles ?? (result.kind === "clean" ? checked : []);
+
+		// Record the exact bytes this verdict describes, so a later turn can tell
+		// whether the file it is about to trust is still the file it checked.
+		// Files re-queued above were proven unstable; drop their baseline so the
+		// next pass re-establishes it.
+		const unstable = new Set(changed);
+		for (const file of new Set([...checked, ...verifiedClean])) {
+			if (unstable.has(file)) {
+				verifiedStats.delete(file);
+				continue;
+			}
+			const baseline = getFileStats(file, deps.statSync);
+			if (baseline) verifiedStats.set(file, baseline);
+			else verifiedStats.delete(file);
+		}
+		while (verifiedStats.size > MAX_MODIFIED_FILES) {
+			const oldest = verifiedStats.keys().next();
+			if (oldest.done) break;
+			verifiedStats.delete(oldest.value);
+		}
 		for (const file of unresolved.keys()) {
 			if (!deps.existsSync(file)) unresolved.delete(file);
 		}
@@ -1373,6 +1397,7 @@ export function createLinterOrchestrator(
 		const persistedLspConfig = reconstructLspConfig(ctx);
 		const persistedLatestReport = reconstructLatestReport(ctx);
 		state.modifiedFiles.clear();
+		verifiedStats.clear();
 		state.pendingToolFiles.clear();
 		state.lastRunAt = 0;
 		state.runInProgress = false;
@@ -1566,6 +1591,7 @@ export function createLinterOrchestrator(
 		closing.release();
 		generation += 1;
 		unresolved.clear();
+		verifiedStats.clear();
 		state.modifiedFiles.clear();
 		state.pendingToolFiles.clear();
 		state.runInProgress = false;
@@ -1698,6 +1724,29 @@ export function createLinterOrchestrator(
 		}
 	}
 
+	function sweepOutOfBandChanges(): void {
+		// A verdict only ever described the bytes it was computed from. If a file
+		// changed since then without a tool event, that verdict is stale and must
+		// not be re-emitted as if it were current.
+		if (verifiedStats.size === 0) return;
+		for (const [file, baseline] of verifiedStats) {
+			const current = getFileStats(file, deps.statSync);
+			if (!current) {
+				// No verdict can describe a file that is gone.
+				verifiedStats.delete(file);
+				continue;
+			}
+			if (
+				current.mtimeMs === baseline.mtimeMs &&
+				current.size === baseline.size
+			)
+				continue;
+			if (state.modifiedFiles.size >= MAX_MODIFIED_FILES) continue;
+			verifiedStats.delete(file);
+			state.modifiedFiles.add(file);
+		}
+	}
+
 	async function onTurnEnd(ctx: ExtensionContext): Promise<void> {
 		const root = resolve(ctx.cwd || cwd());
 		let transition = initializing;
@@ -1709,6 +1758,7 @@ export function createLinterOrchestrator(
 		if (transition && !(await awaitInitialization(root, transition))) return;
 		if (state.runInProgress) return;
 		if (state.shutDown) return;
+		sweepOutOfBandChanges();
 		if (state.modifiedFiles.size === 0) return;
 
 		const now = Date.now();
@@ -1856,6 +1906,11 @@ export function createLinterOrchestrator(
 					.map((filePath) => normalizeFilePath(filePath, ctx.cwd || cwd()))
 					.filter((filePath): filePath is string => Boolean(filePath))
 					.filter((filePath) => deps.existsSync(filePath));
+
+				// A bare manual run is the documented recovery step when the gate
+				// reports a stale verdict, so it must pick up edits that arrived
+				// without a tool event instead of answering "no files to lint".
+				if (requestedFiles.length === 0) sweepOutOfBandChanges();
 
 				const filesToLint =
 					requestedFiles.length > 0

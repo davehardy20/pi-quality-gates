@@ -60,7 +60,7 @@ async function fixture(
 	options?: {
 		cwd?: string;
 		overflowLedger?: OverflowLedger;
-		stat?: () => { mtimeMs: number; size: number };
+		stat?: (path: string) => { mtimeMs: number; size: number };
 		exists?: () => boolean;
 		loadConfig?: () => Promise<LinterConfig>;
 		stopLspClients?: () => Promise<void>;
@@ -2143,5 +2143,124 @@ describe("post-turn linter state transitions", () => {
 		await running;
 		await stopping;
 		expect(f.messages).toHaveLength(0);
+	});
+});
+
+describe("verdicts invalidated by out-of-band edits", () => {
+	// A shell formatter (biome --write through bash) or an external editor rewrites
+	// file bytes without emitting details.modifiedFiles, so nothing enters the queue
+	// and the previous verdict is re-emitted for bytes that no longer exist.
+	function mutableStats(
+		initial: Array<[string, { mtimeMs: number; size: number }]>,
+	) {
+		const stats = new Map(initial);
+		const missing = new Set<string>();
+		return {
+			stat: (path: string) => {
+				if (missing.has(path)) throw new Error(`ENOENT: ${path}`);
+				return stats.get(path) ?? { mtimeMs: 1, size: 1 };
+			},
+			rewrite: (path: string, next: { mtimeMs: number; size: number }) =>
+				stats.set(path, next),
+			remove: (path: string) => {
+				missing.add(path);
+				stats.delete(path);
+			},
+		};
+	}
+
+	async function twoPassFixture(
+		first: "clean" | "findings",
+		second: "clean" | "findings",
+	) {
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		let pass = 0;
+		const f = await fixture(
+			async (files) => {
+				const kind = pass === 0 ? first : second;
+				pass += 1;
+				return kind === "findings" ? findings(files) : clean(files);
+			},
+			0,
+			{ stat: counters.stat },
+		);
+		return { f, counters };
+	}
+
+	it("re-checks a file a shell formatter fixed after a findings verdict", async () => {
+		const { f, counters } = await twoPassFixture("findings", "clean");
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+
+		// The fix happens outside the editor tools: new bytes, no tool event.
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it("re-checks a file a shell formatter broke after a clean verdict", async () => {
+		const { f, counters } = await twoPassFixture("clean", "findings");
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+
+		counters.rewrite(a, { mtimeMs: 2, size: 12 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+	});
+
+	it("does not re-check verified files whose bytes are unchanged", async () => {
+		const f = await fixture(async (files) => clean(files), 0, {
+			stat: () => ({ mtimeMs: 1, size: 10 }),
+		});
+		await f.turn([a]);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+	});
+
+	it("re-checks out-of-band edits through the manual recovery command", async () => {
+		// The gate tells users to run /post-turn-linter-run when it sees a non-clean
+		// verdict, so a bare run must not answer "no files to lint" after a shell
+		// formatter rewrote the file.
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		let pass = 0;
+		const f = await fixture(
+			async (files) => {
+				const kind = pass === 0 ? "findings" : "clean";
+				pass += 1;
+				return kind === "findings" ? findings(files) : clean(files);
+			},
+			0,
+			{ stat: counters.stat },
+		);
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.manual("--no-fix");
+
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it("drops a verified file that disappeared out of band", async () => {
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			stat: counters.stat,
+		});
+		await f.turn([a]);
+
+		counters.remove(a);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
 	});
 });
