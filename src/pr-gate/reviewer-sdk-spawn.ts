@@ -361,14 +361,22 @@ export function createSdkReviewerLauncher(
 					contains(cwd, sdkRoot)
 				)
 					fail();
-				// The host bridge reviews an owned captured checkout, so the live
-				// authority (`sourceCwd`) is the repository being reviewed and may itself
-				// register these tools. That shape is allowed only while the change under
-				// review cannot supply the code this reviewer runs; otherwise the tools
-				// would come from the tree the review is judging.
+				// The host bridge reviews an owned captured checkout, so the live authority
+				// (`sourceCwd`) is the repository being reviewed and may itself hold the
+				// reviewer's runtime. An SDK inside that repository is always refused: the
+				// reviewer would run SDK code from the tree it is judging, and no diff rule
+				// can establish otherwise. The registered tool root is refused under the same
+				// aim, but a review of that repository is still possible while the change
+				// under review cannot supply those tools. Review filters may hide the tool
+				// source from `files`, so admission reads the unfiltered inventory.
+				if (contains(sourceCwd, sdkRoot)) fail();
 				if (
-					(contains(sourceCwd, toolRoot) || contains(sourceCwd, sdkRoot)) &&
-					changedTouchReviewerToolSource(attempt.files, sourceCwd, toolRoot)
+					contains(sourceCwd, toolRoot) &&
+					changedTouchReviewerToolSource(
+						attempt.changedPaths ?? attempt.files,
+						sourceCwd,
+						toolRoot,
+					)
 				)
 					fail();
 				const contextGuard = snapshot(

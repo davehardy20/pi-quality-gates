@@ -559,7 +559,11 @@ function supervisedFixture(
 		SdkReviewerLauncherDependencies,
 		"evaluation" | "removeEvaluationRoot"
 	> = {},
-	selfReview?: { files: string[] },
+	selfReview?: {
+		files: string[];
+		changedPaths?: string[];
+		containSdk?: boolean;
+	},
 ) {
 	const f = fixture(options);
 	// Host-bridge reviews always run in an owned captured checkout materialized
@@ -571,7 +575,9 @@ function supervisedFixture(
 				mkdirSync(captured);
 				return {
 					cwd: realpathSync(captured),
-					sourceCwd: dirname(dirname(dirname(f.request.toolSource))),
+					sourceCwd: selfReview.containSdk
+						? f.root
+						: dirname(dirname(dirname(f.request.toolSource))),
 				};
 			})()
 		: undefined;
@@ -598,6 +604,9 @@ function supervisedFixture(
 		files: selfReview?.files ?? ["fixed.ts"],
 		cwd: review?.cwd ?? f.request.cwd,
 		...(review ? { sourceCwd: review.sourceCwd } : {}),
+		...(selfReview?.changedPaths
+			? { changedPaths: selfReview.changedPaths }
+			: {}),
 		config,
 		requiredVitestCalls: f.request.requiredVitestCalls,
 		requiredValidation: f.request.requiredValidation,
@@ -2022,6 +2031,45 @@ describe("captured self-review of the repository that provides the closed review
 			{},
 			{
 				files: ["src/extensions/safe-command-tools.ts"],
+			},
+		);
+		const result = await f.run();
+		expect(result.report).toBeNull();
+		expect(result.stderr).toContain("registered-tool-source");
+		expect(f.spawnProcess).not.toHaveBeenCalled();
+	});
+
+	// Review filters may hide a path from the reviewed file list, so admission
+	// must read the unfiltered inventory instead.
+	it("refuses when review filters hide the changed tool source from the review list", async () => {
+		const f = supervisedFixture(
+			false,
+			{},
+			{},
+			{
+				files: ["src/features/order-import.ts"],
+				changedPaths: [
+					"src/features/order-import.ts",
+					"src/extensions/safe-command-tools.ts",
+				],
+			},
+		);
+		const result = await f.run();
+		expect(result.report).toBeNull();
+		expect(result.stderr).toContain("registered-tool-source");
+		expect(f.spawnProcess).not.toHaveBeenCalled();
+	});
+
+	// The SDK leg stays independent: no diff rule can prove the reviewer is not
+	// running SDK code vendored inside the repository under review.
+	it("still refuses when the reviewed repository vendors the reviewer's own SDK", async () => {
+		const f = supervisedFixture(
+			false,
+			{},
+			{},
+			{
+				files: ["src/features/order-import.ts"],
+				containSdk: true,
 			},
 		);
 		const result = await f.run();
