@@ -736,7 +736,9 @@ describe("post-turn linter state transitions", () => {
 		await finishing;
 		hold = false;
 		expect(isLinterClean(f.ctx as never)).toBe(false);
-		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		// The stat-only change was detected for the verified files, so the drained
+		// queue is refilled from the saturated batch instead of waiting for a turn.
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1000);
 		await f.orchestrator.onTurnEnd(f.ctx as never);
 		expect(isLinterClean(f.ctx as never)).toBe(true);
 		await f.orchestrator.shutdown(f.ctx as never);
@@ -2286,12 +2288,16 @@ describe("verdicts invalidated by out-of-band edits", () => {
 		counters.rewrite(a, { mtimeMs: 2, size: 9 });
 		await f.orchestrator.onTurnEnd(f.ctx as never);
 		expect(f.runChecks.mock.calls[1]?.[0]).toEqual(bulk);
+		// The clean bulk pass must not mask the unvalidated out-of-band change.
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
 
 		// Recording 1000 fresh baselines trims the map; the pending drift survives
 		// and is re-queued as soon as the queue has room.
 		await f.orchestrator.onTurnEnd(f.ctx as never);
 		expect(f.runChecks.mock.calls[2]?.[0]).toEqual([a]);
 		expect(f.runChecks).toHaveBeenCalledTimes(3);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
@@ -2313,12 +2319,14 @@ describe("verdicts invalidated by out-of-band edits", () => {
 		counters.rewrite(a, { mtimeMs: 2, size: 9 });
 		await f.orchestrator.onTurnEnd(f.ctx as never);
 		expect(f.runChecks.mock.calls[1]?.[0]).toEqual(bulk);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
 
 		// The already detected change must still be revalidated even if the stats
 		// happen to match the recorded baseline again by the recovery sweep.
 		counters.rewrite(a, { mtimeMs: 1, size: 10 });
 		await f.orchestrator.onTurnEnd(f.ctx as never);
 		expect(f.runChecks.mock.calls[2]?.[0]).toEqual([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 });

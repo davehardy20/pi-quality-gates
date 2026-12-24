@@ -1122,13 +1122,20 @@ export function createLinterOrchestrator(
 					.map(([file]) => file),
 			};
 		}
-		if ((overflowHead || pendingOverflowIngests > 0) && result.kind === "clean")
+		if (
+			(overflowHead || pendingOverflowIngests > 0 || pendingDrift.size > 0) &&
+			result.kind === "clean"
+		)
 			result = {
 				...result,
 				kind: "tool-error",
 				hasToolErrors: true,
 				report: [
-					`Validation coverage incomplete: ${overflowHead?.remaining ?? "unknown"} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`,
+					overflowHead
+						? `Validation coverage incomplete: ${overflowHead.remaining} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`
+						: pendingOverflowIngests > 0
+							? "Validation coverage incomplete: unknown pending obligations."
+							: `Validation coverage incomplete: ${pendingDrift.size} detected out-of-band change(s) still need revalidation.`,
 					result.skippedFiles?.length
 						? "Skipped overflow paths remain unverified. Configure a trusted validator for their extensions (or a supported LSP server), then use --retry-overflow --no-fix. A manifest replay alone does not validate skipped paths."
 						: "",
@@ -1809,6 +1816,10 @@ export function createLinterOrchestrator(
 				validatingFiles.clear();
 				editVersions.clear();
 				await queueOperation(() => refreshOverflow(ctx));
+				// Detected out-of-band changes that could not be queued during a
+				// saturated batch are drained as soon as the queue has room again.
+				if (state.modifiedFiles.size < MAX_MODIFIED_FILES)
+					sweepOutOfBandChanges();
 				if (state.modifiedFiles.size > 0)
 					scheduleLint(ctx, state.cooldownMs - (Date.now() - state.lastRunAt));
 			}
