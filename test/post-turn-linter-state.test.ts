@@ -2294,4 +2294,31 @@ describe("verdicts invalidated by out-of-band edits", () => {
 		expect(f.runChecks).toHaveBeenCalledTimes(3);
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
+
+	it("re-queues pending drift when stats return to the recorded baseline", async () => {
+		vi.useFakeTimers();
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+			stat: counters.stat,
+		});
+		await f.turn([a]);
+
+		const bulk = Array.from(
+			{ length: 1000 },
+			(_, i) => `/repo/bulk-${String(i).padStart(4, "0")}.ts`,
+		);
+		await f.queue(bulk);
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual(bulk);
+
+		// The already detected change must still be revalidated even if the stats
+		// happen to match the recorded baseline again by the recovery sweep.
+		counters.rewrite(a, { mtimeMs: 1, size: 10 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[2]?.[0]).toEqual([a]);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
 });

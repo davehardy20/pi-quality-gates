@@ -1752,6 +1752,7 @@ export function createLinterOrchestrator(
 				continue;
 			}
 			if (
+				!pendingDrift.has(file) &&
 				current.mtimeMs === baseline.mtimeMs &&
 				current.size === baseline.size
 			)
