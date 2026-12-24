@@ -2301,6 +2301,42 @@ describe("verdicts invalidated by out-of-band edits", () => {
 		await f.orchestrator.shutdown(f.ctx as never);
 	});
 
+	it("prefers recently re-verified baselines when trimming to MAX_MODIFIED_FILES", async () => {
+		vi.useFakeTimers();
+		const bulk = Array.from(
+			{ length: 999 },
+			(_, i) => `/repo/bulk-${String(i).padStart(4, "0")}.ts`,
+		);
+		const extra = "/repo/z-extra.ts";
+		const counters = mutableStats([
+			[a, { mtimeMs: 1, size: 10 }],
+			...bulk.map((file): [string, { mtimeMs: number; size: number }] => [
+				file,
+				{ mtimeMs: 1, size: 10 },
+			]),
+			[extra, { mtimeMs: 1, size: 10 }],
+		]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+			stat: counters.stat,
+		});
+		await f.turn([a, ...bulk]);
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+
+		// Re-verifying the oldest baseline must refresh its retention order.
+		await f.turn([a]);
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		await f.turn([extra]);
+		expect(f.runChecks).toHaveBeenCalledTimes(3);
+
+		counters.rewrite(a, { mtimeMs: 2, size: 11 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks).toHaveBeenCalledTimes(4);
+		expect(f.runChecks.mock.calls[3]?.[0]).toEqual([a]);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
 	it("re-queues pending drift when stats return to the recorded baseline", async () => {
 		vi.useFakeTimers();
 		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
