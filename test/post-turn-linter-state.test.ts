@@ -60,7 +60,7 @@ async function fixture(
 	options?: {
 		cwd?: string;
 		overflowLedger?: OverflowLedger;
-		stat?: () => { mtimeMs: number; size: number };
+		stat?: (path: string) => { mtimeMs: number; size: number };
 		exists?: () => boolean;
 		loadConfig?: () => Promise<LinterConfig>;
 		stopLspClients?: () => Promise<void>;
@@ -736,7 +736,9 @@ describe("post-turn linter state transitions", () => {
 		await finishing;
 		hold = false;
 		expect(isLinterClean(f.ctx as never)).toBe(false);
-		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+		// The stat-only change was detected for the verified files, so the drained
+		// queue is refilled from the saturated batch instead of waiting for a turn.
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1000);
 		await f.orchestrator.onTurnEnd(f.ctx as never);
 		expect(isLinterClean(f.ctx as never)).toBe(true);
 		await f.orchestrator.shutdown(f.ctx as never);
@@ -2143,5 +2145,188 @@ describe("post-turn linter state transitions", () => {
 		await running;
 		await stopping;
 		expect(f.messages).toHaveLength(0);
+	});
+});
+
+describe("verdicts invalidated by out-of-band edits", () => {
+	// A shell formatter (biome --write through bash) or an external editor rewrites
+	// file bytes without emitting details.modifiedFiles, so nothing enters the queue
+	// and the previous verdict is re-emitted for bytes that no longer exist.
+	function mutableStats(
+		initial: Array<[string, { mtimeMs: number; size: number }]>,
+	) {
+		const stats = new Map(initial);
+		const missing = new Set<string>();
+		return {
+			stat: (path: string) => {
+				if (missing.has(path)) throw new Error(`ENOENT: ${path}`);
+				return stats.get(path) ?? { mtimeMs: 1, size: 1 };
+			},
+			rewrite: (path: string, next: { mtimeMs: number; size: number }) =>
+				stats.set(path, next),
+			remove: (path: string) => {
+				missing.add(path);
+				stats.delete(path);
+			},
+		};
+	}
+
+	async function twoPassFixture(
+		first: "clean" | "findings",
+		second: "clean" | "findings",
+	) {
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		let pass = 0;
+		const f = await fixture(
+			async (files) => {
+				const kind = pass === 0 ? first : second;
+				pass += 1;
+				return kind === "findings" ? findings(files) : clean(files);
+			},
+			0,
+			{ stat: counters.stat },
+		);
+		return { f, counters };
+	}
+
+	it("re-checks a file a shell formatter fixed after a findings verdict", async () => {
+		const { f, counters } = await twoPassFixture("findings", "clean");
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+
+		// The fix happens outside the editor tools: new bytes, no tool event.
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it("re-checks a file a shell formatter broke after a clean verdict", async () => {
+		const { f, counters } = await twoPassFixture("clean", "findings");
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+
+		counters.rewrite(a, { mtimeMs: 2, size: 12 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+	});
+
+	it("does not re-check verified files whose bytes are unchanged", async () => {
+		const f = await fixture(async (files) => clean(files), 0, {
+			stat: () => ({ mtimeMs: 1, size: 10 }),
+		});
+		await f.turn([a]);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+	});
+
+	it("re-checks out-of-band edits through the manual recovery command", async () => {
+		// The gate tells users to run /post-turn-linter-run when it sees a non-clean
+		// verdict, so a bare run must not answer "no files to lint" after a shell
+		// formatter rewrote the file.
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		let pass = 0;
+		const f = await fixture(
+			async (files) => {
+				const kind = pass === 0 ? "findings" : "clean";
+				pass += 1;
+				return kind === "findings" ? findings(files) : clean(files);
+			},
+			0,
+			{ stat: counters.stat },
+		);
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.manual("--no-fix");
+
+		expect(f.runChecks).toHaveBeenCalledTimes(2);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it("drops a verified file that disappeared out of band", async () => {
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			stat: counters.stat,
+		});
+		await f.turn([a]);
+
+		counters.remove(a);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it("keeps detected drift through baseline trimming when 1000 new files saturate the queue", async () => {
+		vi.useFakeTimers();
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+			stat: counters.stat,
+		});
+		await f.turn([a]);
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+
+		const bulk = Array.from(
+			{ length: 1000 },
+			(_, i) => `/repo/bulk-${String(i).padStart(4, "0")}.ts`,
+		);
+		await f.queue(bulk);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1000);
+
+		// The rewrite lands while the queue is full, so the file cannot be queued.
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual(bulk);
+		// The clean bulk pass must not mask the unvalidated out-of-band change.
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1);
+
+		// Recording 1000 fresh baselines trims the map; the pending drift survives
+		// and is re-queued as soon as the queue has room.
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[2]?.[0]).toEqual([a]);
+		expect(f.runChecks).toHaveBeenCalledTimes(3);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
+
+	it("re-queues pending drift when stats return to the recorded baseline", async () => {
+		vi.useFakeTimers();
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+			stat: counters.stat,
+		});
+		await f.turn([a]);
+
+		const bulk = Array.from(
+			{ length: 1000 },
+			(_, i) => `/repo/bulk-${String(i).padStart(4, "0")}.ts`,
+		);
+		await f.queue(bulk);
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual(bulk);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+
+		// The already detected change must still be revalidated even if the stats
+		// happen to match the recorded baseline again by the recovery sweep.
+		counters.rewrite(a, { mtimeMs: 1, size: 10 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[2]?.[0]).toEqual([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.orchestrator.shutdown(f.ctx as never);
 	});
 });

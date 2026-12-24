@@ -414,6 +414,14 @@ export function createLinterOrchestrator(
 		if (validatingFiles.has(file))
 			editVersions.set(file, (editVersions.get(file) ?? 0) + 1);
 	}
+	// Baseline of the bytes each file's latest verdict was computed from. Editor
+	// tools queue their own files, so this map is what catches edits that arrive
+	// without a tool event: a bash formatter, an external editor, a git operation.
+	const verifiedStats = new Map<string, { mtimeMs: number; size: number }>();
+	// Files whose bytes changed out of band while the modified queue was full. Their
+	// baseline is the only record of the change, so baseline trimming must never
+	// evict them before they are re-queued and re-verified.
+	const pendingDrift = new Set<string>();
 	const unresolved = new Map<
 		string,
 		{
@@ -857,6 +865,34 @@ export function createLinterOrchestrator(
 		const checked = result.checkedFiles ?? filesToLint;
 		const verifiedClean =
 			result.cleanFiles ?? (result.kind === "clean" ? checked : []);
+
+		// Record the exact bytes this verdict describes, so a later turn can tell
+		// whether the file it is about to trust is still the file it checked.
+		// Files re-queued above were proven unstable; drop their baseline so the
+		// next pass re-establishes it.
+		const unstable = new Set(changed);
+		for (const file of new Set([...checked, ...verifiedClean])) {
+			if (unstable.has(file)) {
+				verifiedStats.delete(file);
+				pendingDrift.delete(file);
+				continue;
+			}
+			const baseline = getFileStats(file, deps.statSync);
+			if (baseline) {
+				verifiedStats.set(file, baseline);
+				pendingDrift.delete(file);
+			} else {
+				verifiedStats.delete(file);
+				pendingDrift.delete(file);
+			}
+		}
+		while (verifiedStats.size > MAX_MODIFIED_FILES) {
+			const evictable = [...verifiedStats.keys()].find(
+				(file) => !pendingDrift.has(file),
+			);
+			if (!evictable) break;
+			verifiedStats.delete(evictable);
+		}
 		for (const file of unresolved.keys()) {
 			if (!deps.existsSync(file)) unresolved.delete(file);
 		}
@@ -1086,13 +1122,20 @@ export function createLinterOrchestrator(
 					.map(([file]) => file),
 			};
 		}
-		if ((overflowHead || pendingOverflowIngests > 0) && result.kind === "clean")
+		if (
+			(overflowHead || pendingOverflowIngests > 0 || pendingDrift.size > 0) &&
+			result.kind === "clean"
+		)
 			result = {
 				...result,
 				kind: "tool-error",
 				hasToolErrors: true,
 				report: [
-					`Validation coverage incomplete: ${overflowHead?.remaining ?? "unknown"} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`,
+					overflowHead
+						? `Validation coverage incomplete: ${overflowHead.remaining} pending obligations. Use --retry-overflow or a verified --recover-overflow manifest.`
+						: pendingOverflowIngests > 0
+							? "Validation coverage incomplete: unknown pending obligations."
+							: `Validation coverage incomplete: ${pendingDrift.size} detected out-of-band change(s) still need revalidation.`,
 					result.skippedFiles?.length
 						? "Skipped overflow paths remain unverified. Configure a trusted validator for their extensions (or a supported LSP server), then use --retry-overflow --no-fix. A manifest replay alone does not validate skipped paths."
 						: "",
@@ -1373,6 +1416,8 @@ export function createLinterOrchestrator(
 		const persistedLspConfig = reconstructLspConfig(ctx);
 		const persistedLatestReport = reconstructLatestReport(ctx);
 		state.modifiedFiles.clear();
+		verifiedStats.clear();
+		pendingDrift.clear();
 		state.pendingToolFiles.clear();
 		state.lastRunAt = 0;
 		state.runInProgress = false;
@@ -1566,6 +1611,8 @@ export function createLinterOrchestrator(
 		closing.release();
 		generation += 1;
 		unresolved.clear();
+		verifiedStats.clear();
+		pendingDrift.clear();
 		state.modifiedFiles.clear();
 		state.pendingToolFiles.clear();
 		state.runInProgress = false;
@@ -1698,6 +1745,37 @@ export function createLinterOrchestrator(
 		}
 	}
 
+	function sweepOutOfBandChanges(): void {
+		// A verdict only ever described the bytes it was computed from. If a file
+		// changed since then without a tool event, that verdict is stale and must
+		// not be re-emitted as if it were current.
+		if (verifiedStats.size === 0) return;
+		for (const [file, baseline] of verifiedStats) {
+			const current = getFileStats(file, deps.statSync);
+			if (!current) {
+				// No verdict can describe a file that is gone.
+				verifiedStats.delete(file);
+				pendingDrift.delete(file);
+				continue;
+			}
+			if (
+				!pendingDrift.has(file) &&
+				current.mtimeMs === baseline.mtimeMs &&
+				current.size === baseline.size
+			)
+				continue;
+			if (state.modifiedFiles.size >= MAX_MODIFIED_FILES) {
+				// Saturated queue: remember the detection so a later verification pass
+				// cannot trim this baseline and erase the only record of the change.
+				pendingDrift.add(file);
+				continue;
+			}
+			pendingDrift.delete(file);
+			verifiedStats.delete(file);
+			state.modifiedFiles.add(file);
+		}
+	}
+
 	async function onTurnEnd(ctx: ExtensionContext): Promise<void> {
 		const root = resolve(ctx.cwd || cwd());
 		let transition = initializing;
@@ -1709,6 +1787,7 @@ export function createLinterOrchestrator(
 		if (transition && !(await awaitInitialization(root, transition))) return;
 		if (state.runInProgress) return;
 		if (state.shutDown) return;
+		sweepOutOfBandChanges();
 		if (state.modifiedFiles.size === 0) return;
 
 		const now = Date.now();
@@ -1737,6 +1816,10 @@ export function createLinterOrchestrator(
 				validatingFiles.clear();
 				editVersions.clear();
 				await queueOperation(() => refreshOverflow(ctx));
+				// Detected out-of-band changes that could not be queued during a
+				// saturated batch are drained as soon as the queue has room again.
+				if (state.modifiedFiles.size < MAX_MODIFIED_FILES)
+					sweepOutOfBandChanges();
 				if (state.modifiedFiles.size > 0)
 					scheduleLint(ctx, state.cooldownMs - (Date.now() - state.lastRunAt));
 			}
@@ -1856,6 +1939,11 @@ export function createLinterOrchestrator(
 					.map((filePath) => normalizeFilePath(filePath, ctx.cwd || cwd()))
 					.filter((filePath): filePath is string => Boolean(filePath))
 					.filter((filePath) => deps.existsSync(filePath));
+
+				// A bare manual run is the documented recovery step when the gate
+				// reports a stale verdict, so it must pick up edits that arrived
+				// without a tool event instead of answering "no files to lint".
+				if (requestedFiles.length === 0) sweepOutOfBandChanges();
 
 				const filesToLint =
 					requestedFiles.length > 0

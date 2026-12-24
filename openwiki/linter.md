@@ -22,7 +22,7 @@ The orchestrator tracks modified files across a turn via tool execution events:
 
 1. **`tool_execution_start`** — records the tool call in `pendingToolFiles`.
 2. **`tool_execution_end`** — extracts modified file paths from the tool result.
-3. **`turn_end`** — runs the linter if: cooldown has elapsed, there are queued files, and no run is in progress.
+3. **`turn_end`** — first sweeps the verified-bytes baseline (`sweepOutOfBandChanges`) and re-queues any file whose `mtimeMs`/`size` drifted since its last verdict, catching edits made outside tool events (bash formatters, external editors, git operations). It then runs the linter if: cooldown has elapsed, there are queued files, and no run is in progress. A bare `post-turn-linter-run` runs the same sweep before falling back to the queue, so the documented gate recovery step cannot answer "no files to lint" after an out-of-band rewrite.
 
 Modified-file detection (`src/linter/orchestrator.ts`, `detectModifiedFilesFromToolEvent` / `detectModifiedFilesFromToolResult`) handles these tool names:
 - `write`, `edit`, `create_text_file` → path field
@@ -37,6 +37,7 @@ It also checks `result.details.modifiedFiles` (a shared contract) as a fallback.
 - Cooldown enforced: `now - lastRunAt >= cooldownMs`. A run suppressed by cooldown is **rescheduled** (`scheduleLint`), and remaining queued files are drained after a completed run, so queued files are never silently dropped.
 - The ready queue is capped at `MAX_MODIFIED_FILES = 1000`; larger events persist bounded overflow obligations. Incomplete coverage remains until every obligation validates or is confirmed deleted. See [overflow recovery](linter-queue-recovery.md).
 - `cleanFiles` grants authority only when every covering validator succeeds. Every observed Pi mutation invalidates that authority, even with equal stats; pre-run snapshots and mutation epochs requeue concurrent edits. Failed coverage remains unresolved until a fresh successful check or confirmed deletion. Unchanged-file cache reuse is not performed. A clean LSP result cannot override CLI findings or failed-tool coverage.
+- A published verdict describes only the bytes it was computed from. Each pass records post-run `{mtimeMs, size}` for every checked file that was not re-queued as unstable mid-run; `turn_end` re-queues any file whose stats drifted from that baseline, so a stale verdict cannot be re-emitted as if it were current. Detection is stat drift, not content hashing: an out-of-band write that preserves both `mtimeMs` and `size` is not noticed. Baselines are dropped when a file disappears, when it is re-queued mid-run, and on re-initialization or shutdown. When the queue is saturated (`MAX_MODIFIED_FILES`) a detected drift cannot be queued immediately; it stays marked in `pendingDrift` so baseline trimming never evicts the only record of the change. While anything is pending, a clean batch result is downgraded to incomplete coverage, and the pending files are queued and scheduled once the batch drains (or on the next sweep).
 - Signature dedup prevents re-reporting identical findings (`lastReportedSignature`).
 
 ## Pipeline and adapter model
@@ -190,7 +191,7 @@ The pipeline derives coverage after adapter execution. Status and findings summa
 
 The orchestrator additionally keeps an **unresolved map** across turns: files that were checked but not affirmatively clean (findings, tool errors, or failed LSP coverage) keep their per-file diagnostic blocks (`retainFileReport` in `src/linter/report-builder.ts`) and are re-presented on subsequent runs until they validate clean; a deleted file is dropped from the map, and its removal re-queues it if the deletion itself is a modification. Unresolved state is persisted in the `post-turn-linter-status` session entries and restored on `initialize`/`session_tree` (branch navigation re-initializes from the newly active branch; a `clean` status entry resets it). Status messages report `unresolvedFiles` with `{ file, kind, toolError, projects?, requiresFileCheck?, configurationOnly? }`. A `generation` counter cancels in-flight reporting, fix turns and deferred timers when the session re-initializes or shuts down.
 
-`ctx.cwd` binds paths/config/runs; process cwd is a legacy fallback. Pre-run stats plus mutation generations requeue pending/concurrent Pi edits, even with equal stats. External timestamp-preserving writes are not content-monitored. Unrelated diagnostics cannot clean inputs. Project findings retain `projects: [{root,key}]` in `unresolvedFiles`; only that physical project/validator succeeding clears them. Those files are not individually counted as checked.
+`ctx.cwd` binds paths/config/runs; process cwd is a legacy fallback. Pre-run stats plus mutation generations requeue pending/concurrent Pi edits, even with equal stats. Out-of-band writes are caught by stat drift against the last verified bytes (`verifiedStats`); a write that preserves both `mtimeMs` and `size` is not content-monitored. Unrelated diagnostics cannot clean inputs. Project findings retain `projects: [{root,key}]` in `unresolvedFiles`; only that physical project/validator succeeding clears them. Those files are not individually counted as checked.
 
 Submitted-file failures retain `requiresFileCheck` alongside project identities. A later project-only success cannot clear their file-local failures; fresh affirmative file coverage is also required. Persisted entries without the flag conservatively require a fresh file check.
 
@@ -224,6 +225,7 @@ A transitional re-export module for backward compatibility during refactoring. R
 6. LSP adapter always runs after extension adapters and receives all filtered files; its failed coverage is retained even when another validator is clean.
 7. Sidecar files written atomically with `mode: 0o600`; secrets always redacted.
 8. Built-in ignored plan artifacts are excluded before queueing and are never linted.
+9. A verdict is valid only for the bytes it was computed from: post-run stat baselines are re-checked at `turn_end`, and drift without a tool event re-queues the file rather than repeating the stale verdict.
 
 ## Common failure modes
 
