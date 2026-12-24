@@ -418,6 +418,10 @@ export function createLinterOrchestrator(
 	// tools queue their own files, so this map is what catches edits that arrive
 	// without a tool event: a bash formatter, an external editor, a git operation.
 	const verifiedStats = new Map<string, { mtimeMs: number; size: number }>();
+	// Files whose bytes changed out of band while the modified queue was full. Their
+	// baseline is the only record of the change, so baseline trimming must never
+	// evict them before they are re-queued and re-verified.
+	const pendingDrift = new Set<string>();
 	const unresolved = new Map<
 		string,
 		{
@@ -870,16 +874,24 @@ export function createLinterOrchestrator(
 		for (const file of new Set([...checked, ...verifiedClean])) {
 			if (unstable.has(file)) {
 				verifiedStats.delete(file);
+				pendingDrift.delete(file);
 				continue;
 			}
 			const baseline = getFileStats(file, deps.statSync);
-			if (baseline) verifiedStats.set(file, baseline);
-			else verifiedStats.delete(file);
+			if (baseline) {
+				verifiedStats.set(file, baseline);
+				pendingDrift.delete(file);
+			} else {
+				verifiedStats.delete(file);
+				pendingDrift.delete(file);
+			}
 		}
 		while (verifiedStats.size > MAX_MODIFIED_FILES) {
-			const oldest = verifiedStats.keys().next();
-			if (oldest.done) break;
-			verifiedStats.delete(oldest.value);
+			const evictable = [...verifiedStats.keys()].find(
+				(file) => !pendingDrift.has(file),
+			);
+			if (!evictable) break;
+			verifiedStats.delete(evictable);
 		}
 		for (const file of unresolved.keys()) {
 			if (!deps.existsSync(file)) unresolved.delete(file);
@@ -1398,6 +1410,7 @@ export function createLinterOrchestrator(
 		const persistedLatestReport = reconstructLatestReport(ctx);
 		state.modifiedFiles.clear();
 		verifiedStats.clear();
+		pendingDrift.clear();
 		state.pendingToolFiles.clear();
 		state.lastRunAt = 0;
 		state.runInProgress = false;
@@ -1592,6 +1605,7 @@ export function createLinterOrchestrator(
 		generation += 1;
 		unresolved.clear();
 		verifiedStats.clear();
+		pendingDrift.clear();
 		state.modifiedFiles.clear();
 		state.pendingToolFiles.clear();
 		state.runInProgress = false;
@@ -1734,6 +1748,7 @@ export function createLinterOrchestrator(
 			if (!current) {
 				// No verdict can describe a file that is gone.
 				verifiedStats.delete(file);
+				pendingDrift.delete(file);
 				continue;
 			}
 			if (
@@ -1741,7 +1756,13 @@ export function createLinterOrchestrator(
 				current.size === baseline.size
 			)
 				continue;
-			if (state.modifiedFiles.size >= MAX_MODIFIED_FILES) continue;
+			if (state.modifiedFiles.size >= MAX_MODIFIED_FILES) {
+				// Saturated queue: remember the detection so a later verification pass
+				// cannot trim this baseline and erase the only record of the change.
+				pendingDrift.add(file);
+				continue;
+			}
+			pendingDrift.delete(file);
 			verifiedStats.delete(file);
 			state.modifiedFiles.add(file);
 		}

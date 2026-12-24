@@ -2263,4 +2263,35 @@ describe("verdicts invalidated by out-of-band edits", () => {
 		expect(f.runChecks).toHaveBeenCalledTimes(1);
 		expect(isLinterClean(f.ctx as never)).toBe(true);
 	});
+
+	it("keeps detected drift through baseline trimming when 1000 new files saturate the queue", async () => {
+		vi.useFakeTimers();
+		const counters = mutableStats([[a, { mtimeMs: 1, size: 10 }]]);
+		const f = await fixture(async (files) => clean(files), 0, {
+			cwd: "/repo",
+			overflowLedger: queueLedger(),
+			stat: counters.stat,
+		});
+		await f.turn([a]);
+		expect(f.runChecks).toHaveBeenCalledTimes(1);
+
+		const bulk = Array.from(
+			{ length: 1000 },
+			(_, i) => `/repo/bulk-${String(i).padStart(4, "0")}.ts`,
+		);
+		await f.queue(bulk);
+		expect(f.orchestrator.getStateSnapshot().queuedFiles).toBe(1000);
+
+		// The rewrite lands while the queue is full, so the file cannot be queued.
+		counters.rewrite(a, { mtimeMs: 2, size: 9 });
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[1]?.[0]).toEqual(bulk);
+
+		// Recording 1000 fresh baselines trims the map; the pending drift survives
+		// and is re-queued as soon as the queue has room.
+		await f.orchestrator.onTurnEnd(f.ctx as never);
+		expect(f.runChecks.mock.calls[2]?.[0]).toEqual([a]);
+		expect(f.runChecks).toHaveBeenCalledTimes(3);
+		await f.orchestrator.shutdown(f.ctx as never);
+	});
 });
