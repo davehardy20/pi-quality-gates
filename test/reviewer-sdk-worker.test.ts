@@ -559,8 +559,22 @@ function supervisedFixture(
 		SdkReviewerLauncherDependencies,
 		"evaluation" | "removeEvaluationRoot"
 	> = {},
+	selfReview?: { files: string[] },
 ) {
 	const f = fixture(options);
+	// Host-bridge reviews always run in an owned captured checkout materialized
+	// outside the source repository, so the review cwd no longer contains the
+	// registered tool root while `sourceCwd` (the live authority) does.
+	const review = selfReview
+		? (() => {
+				const captured = join(f.root, "captured-checkout");
+				mkdirSync(captured);
+				return {
+					cwd: realpathSync(captured),
+					sourceCwd: dirname(dirname(dirname(f.request.toolSource))),
+				};
+			})()
+		: undefined;
 	if (launcherDeps.evaluation)
 		Object.assign(f.request.model, {
 			api: "openai-completions",
@@ -581,8 +595,9 @@ function supervisedFixture(
 	};
 	const attempt = {
 		task: f.request.task,
-		files: ["fixed.ts"],
-		cwd: f.request.cwd,
+		files: selfReview?.files ?? ["fixed.ts"],
+		cwd: review?.cwd ?? f.request.cwd,
+		...(review ? { sourceCwd: review.sourceCwd } : {}),
 		config,
 		requiredVitestCalls: f.request.requiredVitestCalls,
 		requiredValidation: f.request.requiredValidation,
@@ -607,7 +622,7 @@ function supervisedFixture(
 			f.request.task,
 			f.request.systemPrompt,
 			config,
-			f.request.cwd,
+			attempt.cwd,
 			signal,
 		);
 	return {
@@ -1975,5 +1990,42 @@ describe("fixed SDK worker with owned fabricated modules", () => {
 		expect(result.stdout).not.toContain(f.request.auth.apiKey);
 		expect(result.stderr).not.toContain(f.request.auth.apiKey);
 		expect(result.stdout).toContain("[redacted]");
+	});
+});
+
+describe("captured self-review of the repository that provides the closed reviewer tools", () => {
+	// The gate protects the same repositories that register the closed reviewer's
+	// safe tools, so every host-bridge review of them arrives as a captured
+	// checkout whose live authority contains the registered tool root. Refusing
+	// that shape outright means neither `pi-safe-tools` nor this repository can
+	// ever be reviewed by the gate.
+	it("reviews the captured checkout when the change leaves the registered tool source alone", async () => {
+		const f = supervisedFixture(
+			false,
+			{},
+			{},
+			{
+				files: ["src/features/order-import.ts"],
+			},
+		);
+		const result = await f.run();
+		expect(result.stderr ?? "").not.toContain("registered-tool-source");
+		expect(f.spawnProcess).toHaveBeenCalledOnce();
+		expect(result.report?.status).toBe("PASS");
+	});
+
+	it("still refuses when the change rewrites the reviewer's own registered tool source", async () => {
+		const f = supervisedFixture(
+			false,
+			{},
+			{},
+			{
+				files: ["src/extensions/safe-command-tools.ts"],
+			},
+		);
+		const result = await f.run();
+		expect(result.report).toBeNull();
+		expect(result.stderr).toContain("registered-tool-source");
+		expect(f.spawnProcess).not.toHaveBeenCalled();
 	});
 });

@@ -135,6 +135,34 @@ function contains(root: string, target: string): boolean {
 	);
 }
 
+/** Directory (inside the registered package, repository-relative) whose files
+ * provide the closed reviewer's own safe tools. */
+const CLOSED_TOOL_SOURCE_SEGMENTS = ["src", "extensions"];
+
+/** True when a changed path could supply the reviewer's own tool code.
+ *
+ * A captured review checkout lives outside the source repository, so containment
+ * alone no longer separates the reviewer from the tree under review. This keeps
+ * that separation for the repository that registers the closed reviewer's tools:
+ * if the change under review touches the directory those tools are loaded from,
+ * the reviewer would be running code the review is judging, so the caller must
+ * refuse. Deliberately coarse: it covers the whole tool-source directory rather
+ * than an import closure, and so errs towards refusal. */
+function changedTouchReviewerToolSource(
+	changed: readonly string[],
+	sourceCwd: string,
+	toolRoot: string,
+): boolean {
+	const packageRoot = relative(sourceCwd, toolRoot);
+	if (isAbsolute(packageRoot) || packageRoot.startsWith(`..${sep}`))
+		return false;
+	const prefix = join(packageRoot, ...CLOSED_TOOL_SOURCE_SEGMENTS) + sep;
+	return changed.some((file) => {
+		const normalized = file.split("/").join(sep);
+		return normalized.startsWith(prefix);
+	});
+}
+
 export type { SdkObservedStartupIdentity } from "./reviewer.js";
 
 export interface SdkReviewerLauncherDependencies {
@@ -329,9 +357,17 @@ export function createSdkReviewerLauncher(
 				if (
 					metadata(toolRoot).name !== "@davehardy20/pi-safe-tools" ||
 					contains(cwd, toolRoot) ||
-					contains(cwd, sdkRoot) ||
-					contains(sourceCwd, toolRoot) ||
-					contains(sourceCwd, sdkRoot)
+					contains(cwd, sdkRoot)
+				)
+					fail();
+				// The host bridge reviews an owned captured checkout, so the live
+				// authority (`sourceCwd`) is the repository being reviewed and may itself
+				// register these tools. That shape is allowed only while the change under
+				// review cannot supply the code this reviewer runs; otherwise the tools
+				// would come from the tree the review is judging.
+				if (
+					(contains(sourceCwd, toolRoot) || contains(sourceCwd, sdkRoot)) &&
+					changedTouchReviewerToolSource(attempt.files, sourceCwd, toolRoot)
 				)
 					fail();
 				const contextGuard = snapshot(
