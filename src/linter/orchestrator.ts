@@ -879,6 +879,9 @@ export function createLinterOrchestrator(
 			}
 			const baseline = getFileStats(file, deps.statSync);
 			if (baseline) {
+				// Re-verify refreshes retention order: trimming evicts oldest-verified
+				// baselines, not whichever key happened to be inserted first long ago.
+				verifiedStats.delete(file);
 				verifiedStats.set(file, baseline);
 				pendingDrift.delete(file);
 			} else {
