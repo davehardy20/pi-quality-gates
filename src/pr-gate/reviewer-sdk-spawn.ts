@@ -147,7 +147,8 @@ const CLOSED_TOOL_SOURCE_SEGMENTS = ["src", "extensions"];
  * if the change under review touches the directory those tools are loaded from,
  * the reviewer would be running code the review is judging, so the caller must
  * refuse. Deliberately coarse: it covers the whole tool-source directory rather
- * than an import closure, and so errs towards refusal. */
+ * than an import closure, and so errs towards refusal. Narrowing it to the
+ * import closure of the registered tool source is a known follow-up. */
 function changedTouchReviewerToolSource(
 	changed: readonly string[],
 	sourceCwd: string,

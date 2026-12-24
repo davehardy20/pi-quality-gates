@@ -1998,7 +1998,8 @@ describe("captured self-review of the repository that provides the closed review
 	// safe tools, so every host-bridge review of them arrives as a captured
 	// checkout whose live authority contains the registered tool root. Refusing
 	// that shape outright means neither `pi-safe-tools` nor this repository can
-	// ever be reviewed by the gate.
+	// ever be reviewed by the gate. The guard stays armed for changes inside the
+	// registered tool-source directory.
 	it("reviews the captured checkout when the change leaves the registered tool source alone", async () => {
 		const f = supervisedFixture(
 			false,
