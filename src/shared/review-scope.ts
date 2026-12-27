@@ -201,26 +201,15 @@ export async function gatherDiff(
 		return { text: "", truncated: false, omittedLines: 0 };
 	}
 
-	const baseSpec = baseRef
-		? `${await resolveCommit(cwd, baseRef)}..HEAD`
-		: "HEAD";
-
-	// First try `git diff <base> -- <files>` for tracked files
+	// Initial reviews use the pinned root commit, never a fabricated parent.
 	const headResult = await runGit(
-		[
-			"diff",
-			"--no-ext-diff",
-			"--no-textconv",
-			baseSpec,
-			"--",
-			...filteredFiles,
-		],
+		[...(await reviewDiffArguments(cwd, baseRef, "patch")), ...filteredFiles],
 		cwd,
 	);
 
 	// Also check for untracked files (new files not yet committed)
 	const untracked: string[] = [];
-	for (const file of filteredFiles) {
+	for (const file of initialCommitReviewSha(baseRef) ? [] : filteredFiles) {
 		// Check if the file is tracked by git
 		const tracked = await runGit(
 			["ls-files", "--error-unmatch", "--", file],
@@ -372,29 +361,16 @@ export async function countDiffLinesFast(
 ): Promise<number> {
 	if (files.length === 0) return 0;
 
-	const baseSpec = baseRef
-		? `${await resolveCommit(cwd, baseRef)}..HEAD`
-		: "HEAD";
-
-	// --numstat: "added\tdeleted\tfilename" — no diff body, just counts
-	// --no-color: avoid ANSI escape codes
 	const result = await runGit(
-		[
-			"diff",
-			"--numstat",
-			"--no-color",
-			"--no-ext-diff",
-			"--no-textconv",
-			baseSpec,
-			"--",
-			...files,
-		],
+		[...(await reviewDiffArguments(cwd, baseRef, "numstat")), ...files],
 		cwd,
 	);
 
 	return (
 		countNumstatLines(result.stdout) +
-		(await countUntrackedFileLines(files, cwd))
+		(initialCommitReviewSha(baseRef)
+			? 0
+			: await countUntrackedFileLines(files, cwd))
 	);
 }
 
@@ -573,22 +549,124 @@ export function toStructuredHunks(diff: string): string {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+// A colon cannot occur in a Git ref. This is an internal scope, not a ref.
+const INITIAL_COMMIT_PREFIX = ":initial:";
+
+export function initialCommitReviewSha(baseRef: string | undefined) {
+	if (!baseRef?.startsWith(INITIAL_COMMIT_PREFIX)) return undefined;
+	const sha = baseRef.slice(INITIAL_COMMIT_PREFIX.length);
+	if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))
+		throw new Error("Invalid initial-commit review scope.");
+	return sha;
+}
+
+async function isInitialCommit(cwd: string, sha: string): Promise<boolean> {
+	// Traversal hides parents at shallow boundaries. Inspect the original
+	// commit headers instead; replacement refs must not manufacture a root.
+	const result = await runGit(
+		["--no-replace-objects", "cat-file", "commit", sha],
+		cwd,
+	);
+	const headers = result.stdout.split("\n\n", 1)[0] ?? "";
+	if (!headers.startsWith("tree ") || /^parent /m.test(headers)) return false;
+	// Grafts can add parents without replacing the commit object. Require
+	// the ancestry used by diff-tree to agree with the raw zero-parent proof.
+	const ancestry = await runGit(
+		[
+			"--no-replace-objects",
+			"rev-list",
+			"--parents",
+			"--max-count=1",
+			sha,
+			"--",
+		],
+		cwd,
+	);
+	if (ancestry.stdout.trim() !== sha) return false;
+	// Captured checkout/file reads may honor replacement refs even though
+	// the pinned root diff does not. Never mix those two views of a commit.
+	const replacements = await runGit(
+		["--no-replace-objects", "replace", "-l"],
+		cwd,
+	);
+	return replacements.stdout.trim() === "";
+}
+
+/** Only automatic scope selection may expand a genuine initial commit. */
+export async function resolveInitialCommitReviewBase(
+	cwd: string,
+	baseRef: string,
+	reviewedHeadSha: string,
+): Promise<string> {
+	try {
+		const head = await resolveCommit(cwd, "HEAD");
+		if (head !== reviewedHeadSha || !(await isInitialCommit(cwd, head)))
+			return baseRef;
+		// HEAD~1 is the default selector's fallback when no default branch
+		// exists (for example, an initial commit on a custom branch).
+		if (baseRef === "HEAD~1") {
+			try {
+				await resolveCommit(cwd, baseRef);
+			} catch {
+				return `${INITIAL_COMMIT_PREFIX}${head}`;
+			}
+			return baseRef;
+		}
+		if ((await resolveCommit(cwd, baseRef)) === head)
+			return `${INITIAL_COMMIT_PREFIX}${head}`;
+	} catch {
+		// No proof of an initial commit: retain the original comparison.
+		// Its normal validation/empty-range guard remains fail-closed.
+	}
+	return baseRef;
+}
+
+async function reviewDiffArguments(
+	cwd: string,
+	baseRef: string | undefined,
+	format: "patch" | "numstat" | "names",
+): Promise<string[]> {
+	const initial = initialCommitReviewSha(baseRef);
+	const options = [
+		...(format === "patch"
+			? ["-p"]
+			: format === "numstat"
+				? ["--numstat"]
+				: ["--name-only", "-z"]),
+		"--no-color",
+		"--no-ext-diff",
+		"--no-textconv",
+	];
+	if (initial) {
+		if (
+			(await resolveCommit(cwd, "HEAD")) !== initial ||
+			!(await isInitialCommit(cwd, initial))
+		)
+			throw new Error(
+				"Initial-commit review scope does not match a root HEAD.",
+			);
+		return [
+			"--no-replace-objects",
+			"diff-tree",
+			"--root",
+			"--no-commit-id",
+			"-r",
+			...options,
+			initial,
+			"--",
+		];
+	}
+	const base = baseRef ? `${await resolveCommit(cwd, baseRef)}..HEAD` : "HEAD";
+	return ["diff", ...options, base, "--"];
+}
+
 /** NUL-delimited paths preserve Git filenames without shell or quote decoding. */
 export async function listChangedFilesSinceBase(
 	cwd: string,
 	baseRef: string,
 ): Promise<string[]> {
-	const base = await resolveCommit(cwd, baseRef);
 	const result = await runGit(
-		[
-			"diff",
-			"--name-only",
-			"-z",
-			"--no-ext-diff",
-			"--no-textconv",
-			`${base}..HEAD`,
-			"--",
-		],
+		await reviewDiffArguments(cwd, baseRef, "names"),
 		cwd,
 	);
 	return result.stdout.split("\0").filter(Boolean);

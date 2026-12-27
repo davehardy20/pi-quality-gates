@@ -21,7 +21,9 @@ import {
 	type DiffFilterOptions,
 	extractOriginalTask,
 	gatherDiff,
+	initialCommitReviewSha,
 	listChangedFilesSinceBase,
+	resolveInitialCommitReviewBase,
 } from "../shared/review-scope.js";
 import { hasCriticalSecurityFinding } from "../shared/review-severity.js";
 import type { ReviewReport } from "../shared/review-types.js";
@@ -185,6 +187,7 @@ export interface PrReviewDispatchDeps {
 	 */
 	isWorktreeClean: (cwd: string) => boolean;
 	getBaseRef: (cwd: string) => string;
+	resolveInitialCommitBase?: typeof resolveInitialCommitReviewBase;
 	listChangedFiles: (cwd: string, baseRef: string) => Promise<string[]>;
 	applyDiffFilters: (
 		files: string[],
@@ -646,7 +649,7 @@ export function createPrReviewDispatch(
 		// `incrementalReview` toggle scopes the review to lastPassSha..HEAD.
 		// Falls back to the default full-range base ref when no usable
 		// last-PASS sha exists (see resolveIncrementalBaseRef).
-		const baseRef = resolveIncrementalBaseRef({
+		const selectedBaseRef = resolveIncrementalBaseRef({
 			explicitBaseRef,
 			defaultBaseRef: explicitBaseRef ?? deps.getBaseRef(cwd),
 			headSha: reviewedHeadSha,
@@ -657,6 +660,17 @@ export function createPrReviewDispatch(
 			isAncestor: deps.verifyAncestry ?? verifyGitAncestry,
 			log,
 		});
+		// Explicit comparisons keep their original meaning, including empty
+		// ranges. Only automatic selection may review an entire initial commit.
+		if (explicitBaseRef && initialCommitReviewSha(explicitBaseRef))
+			throw new Error("An explicit base must be a Git commit reference.");
+		const baseRef = explicitBaseRef
+			? selectedBaseRef
+			: await (deps.resolveInitialCommitBase ?? resolveInitialCommitReviewBase)(
+					cwd,
+					selectedBaseRef,
+					reviewedHeadSha,
+				);
 		input.onProgress?.({ phase: "preparing", baseRef });
 
 		const unfilteredChangedFiles = await deps.listChangedFiles(cwd, baseRef);

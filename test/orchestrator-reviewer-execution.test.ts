@@ -72,6 +72,40 @@ function passReport(): string {
 }
 
 describe("createOrchestratorReviewerExecution", () => {
+	it("relays an initial snapshot and recovers omitted paths without a base range", async () => {
+		const sendUserMessage = vi.fn();
+		const bridge = createOrchestratorReviewerExecution({
+			getActiveTools: () => ["orchestrate"],
+			sendUserMessage,
+		});
+		const head = "a".repeat(64);
+		const pending = bridge.reviewerExecution.runAttempt({
+			...makeAttemptInput(),
+			headSha: head,
+			baseRef: `:initial:${head}`,
+			files: Array.from({ length: 33 }, (_, i) => `src/${i}.ts`),
+		});
+		try {
+			const instruction = String(sendUserMessage.mock.calls[0]?.[0]);
+			expect(instruction).toContain(`full initial commit ${head}`);
+			expect(instruction).toContain(
+				`--no-textconv ${head} -- <filtered paths>`,
+			);
+			expect(instruction).toContain(
+				"apply the same filters before reading any file content",
+			);
+			expect(instruction).toContain(
+				"Never run the content command with an empty path list",
+			);
+			expect(instruction).toContain(`--name-only -z ${head}`);
+			expect(instruction).toContain("1 more file(s) omitted");
+			expect(instruction).not.toContain("base..HEAD");
+			expect(instruction).not.toContain("Base ref: :initial:");
+		} finally {
+			bridge.dispose();
+			await pending;
+		}
+	});
 	it("relays a maximum byte-sized owner brief completely outside legacy task truncation", async () => {
 		const sendUserMessage = vi.fn();
 		const bridge = createOrchestratorReviewerExecution({

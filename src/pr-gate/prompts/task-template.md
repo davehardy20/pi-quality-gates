@@ -53,6 +53,9 @@
   turn an incomplete required check into `PASS`. Use `NOT_APPLICABLE` only
   for a generated zero-call plan when no executable validation applies, and
   explain why; it is not evidence of executed tests.
-- Focus on the **diff between the base ref and HEAD**.
+- Focus on the **supplied, filtered diff**. Normally it compares a base commit
+  with HEAD. For an initial-commit review it contains the entire initial
+  snapshot as additions; no parent commit exists. Do not replace that scope
+  with an empty HEAD-to-HEAD comparison.
 - If you cannot read a file or run a test, note it under
   "What could not be verified" with the reason.

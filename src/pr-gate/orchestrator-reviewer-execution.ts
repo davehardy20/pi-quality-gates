@@ -4,6 +4,7 @@ import {
 	type ReviewDeadline,
 } from "../shared/review-deadline.js";
 import { parseReviewReport } from "../shared/review-report.js";
+import { initialCommitReviewSha } from "../shared/review-scope.js";
 import { hasCriticalSecurityFinding } from "../shared/review-severity.js";
 import {
 	isEligibleReviewerModel,
@@ -206,6 +207,7 @@ function renderParentInstruction(input: {
 	respectGitignore: boolean;
 	skipFile: string | null;
 }): string {
+	const initialSha = initialCommitReviewSha(input.baseRef);
 	const visibleFiles = input.files.slice(0, MAX_PARENT_FILES);
 	const omittedFiles = Math.max(0, input.files.length - visibleFiles.length);
 	const fileLines = visibleFiles.map(
@@ -223,7 +225,9 @@ function renderParentInstruction(input: {
 		"",
 		`PR_REVIEW_REQUEST_ID: ${input.requestId}`,
 		`HEAD: ${truncateMetadata(input.headSha, 80)}`,
-		`Base ref: ${truncateMetadata(input.baseRef, 256)}`,
+		initialSha
+			? `Review scope: full initial commit ${initialSha} (no parent commit).`
+			: `Base ref: ${truncateMetadata(input.baseRef, 256)}`,
 		`Changed file count: ${input.files.length}`,
 		`Parent diff omitted: ${input.diff?.length ?? 0} chars`,
 		"",
@@ -241,11 +245,15 @@ function renderParentInstruction(input: {
 		input.testPlan || "(not provided)",
 		"",
 		"Reviewer instructions:",
-		"- Inspect the current repository and compare the stated base ref with HEAD directly.",
+		initialSha
+			? `- Verify HEAD is ${initialSha}. There is no base commit; do not compare HEAD with itself. Derive initial paths with git --no-replace-objects diff-tree --root --no-commit-id -r --name-only -z ${initialSha}, then apply the same filters before reading any file content. Inspect only those filtered paths: git --literal-pathspecs --no-replace-objects diff-tree --root --no-commit-id -r -p --no-ext-diff --no-textconv ${initialSha} -- <filtered paths>. Pass paths as separate argv entries, not shell strings. Never run the content command with an empty path list.`
+			: "- Inspect the current repository and compare the stated base ref with HEAD directly.",
 		"- Treat the supplied changed-file list as the authoritative filtered review scope for every path shown; never inspect or report findings for excluded paths.",
 		...(omittedFiles > 0
 			? [
-					"- The parent omitted some filtered paths for bounded metadata. Derive only those remaining paths from base..HEAD, then apply the same filters before inspecting content.",
+					initialSha
+						? `- The parent omitted some filtered paths for bounded metadata. Derive the initial paths with git --no-replace-objects diff-tree --root --no-commit-id -r --name-only -z ${initialSha}; then apply the same filters before inspecting content.`
+						: "- The parent omitted some filtered paths for bounded metadata. Derive only those remaining paths from base..HEAD, then apply the same filters before inspecting content.",
 				]
 			: []),
 		...(input.respectGitignore

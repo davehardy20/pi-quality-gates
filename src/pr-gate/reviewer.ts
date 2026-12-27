@@ -166,7 +166,8 @@ export interface ReviewerAttemptInput {
   requiredTestCommandCount?: number;
   /** Trusted, structured config calls; never reconstructed from model prose. */
   requiredVitestCalls?: RequiredVitestCall[];
-  /** Base ref for repository-direct review execution. */
+  /** Git base ref, or the internal :initial:<sha> scope (not a Git ref).
+   * Decode initial scopes with initialCommitReviewSha before direct inspection. */
   baseRef?: string;
   signal?: AbortSignal;
   /** One monotonic deadline from dispatch entry; shared by every attempt. */
@@ -183,7 +184,8 @@ export interface ReviewerExecution {
     input: ReviewerAttemptInput,
     ctx?: ExtensionContext,
   ): Promise<ReviewerResult>;
-  /** Skip parent-side diff materialization; the reviewer inspects baseRef..HEAD. */
+  /** Skip parent-side diff materialization; inspect the supplied comparison
+   * or the full pinned initial commit when baseRef is an initial scope. */
   inspectRepositoryDirectly?: boolean;
 }
 
@@ -428,7 +430,8 @@ export function createReviewerExecution(
           input.files,
           input.cwd,
           input.config.maxDiffLines,
-          undefined, // baseRef — post-turn reviewer diffs working tree vs HEAD
+          // Forward PR/initial scopes; undefined only for post-turn working-tree review.
+          input.baseRef,
           input.filterOptions,
           input.config.useStructuredHunks === true,
         );
