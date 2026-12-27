@@ -24,22 +24,7 @@ import {
 import { createCliAdapter } from "../src/linter/adapters/cli.js";
 import type { CliLinterDefinition } from "../src/linter/types.js";
 
-const fixtureConfig = vi.hoisted(() => ({ path: "" }));
-
-// Use fixture-owned policy, never the developer machine's Biome override.
-// Explicit config paths still exercise the real parser and filesystem checks.
-vi.mock("../src/shared/toolchain-config.js", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../src/shared/toolchain-config.js")>();
-	return {
-		...actual,
-		readToolchainConfig: (path?: string) => {
-			if (path === undefined && !fixtureConfig.path)
-				throw new Error("Toolchain fixture is not initialized");
-			return actual.readToolchainConfig(path ?? fixtureConfig.path);
-		},
-	};
-});
+let fixtureConfigPath = "";
 
 const roots: string[] = [];
 const nativeVersion: string = JSON.parse(
@@ -208,10 +193,15 @@ resolveBiomeExecution("biome", ["check"], process.argv[2], {configPath: require(
 }
 
 beforeEach(() => {
-	fixtureConfig.path = join(tempRoot(), "toolchain.json");
+	// Real policy loading, isolated from the developer machine's Biome override.
+	const home = tempRoot();
+	vi.stubEnv("HOME", home);
+	vi.stubEnv("USERPROFILE", home);
+	fixtureConfigPath = join(home, ".pi", "toolchain.json");
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	for (const root of roots.splice(0))
 		rmSync(root, { recursive: true, force: true });
 });
@@ -219,7 +209,7 @@ afterEach(() => {
 describe("project Biome selection", () => {
 	it("reads the fixture-owned default policy through the real configuration parser", async () => {
 		const target = project(tempRoot(), "invalid-default-policy");
-		put(fixtureConfig.path, "{}");
+		put(fixtureConfigPath, "{}");
 		expect(
 			await resolveBiomeExecution("biome", ["check"], target.root),
 		).toMatchObject({
