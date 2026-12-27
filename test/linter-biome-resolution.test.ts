@@ -16,13 +16,30 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	__test__,
 	resolveBiomeExecution,
 } from "../src/linter/adapters/biome-command.js";
 import { createCliAdapter } from "../src/linter/adapters/cli.js";
 import type { CliLinterDefinition } from "../src/linter/types.js";
+
+const fixtureConfig = vi.hoisted(() => ({ path: "" }));
+
+// Use fixture-owned policy, never the developer machine's Biome override.
+// Explicit config paths still exercise the real parser and filesystem checks.
+vi.mock("../src/shared/toolchain-config.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../src/shared/toolchain-config.js")>();
+	return {
+		...actual,
+		readToolchainConfig: (path?: string) => {
+			if (path === undefined && !fixtureConfig.path)
+				throw new Error("Toolchain fixture is not initialized");
+			return actual.readToolchainConfig(path ?? fixtureConfig.path);
+		},
+	};
+});
 
 const roots: string[] = [];
 const nativeVersion: string = JSON.parse(
@@ -190,12 +207,26 @@ resolveBiomeExecution("biome", ["check"], process.argv[2], {configPath: require(
 	}).trim();
 }
 
+beforeEach(() => {
+	fixtureConfig.path = join(tempRoot(), "toolchain.json");
+});
+
 afterEach(() => {
 	for (const root of roots.splice(0))
 		rmSync(root, { recursive: true, force: true });
 });
 
 describe("project Biome selection", () => {
+	it("reads the fixture-owned default policy through the real configuration parser", async () => {
+		const target = project(tempRoot(), "invalid-default-policy");
+		put(fixtureConfig.path, "{}");
+		expect(
+			await resolveBiomeExecution("biome", ["check"], target.root),
+		).toMatchObject({
+			error: expect.stringContaining("Invalid global toolchain configuration"),
+		});
+	});
+
 	it("rejects an installed version outside a declared dependency range", async () => {
 		const target = project(tempRoot(), "incompatible-range");
 		put(

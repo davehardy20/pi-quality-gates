@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -243,6 +243,32 @@ function physicalPath(file: string): string {
 	} catch {
 		return file;
 	}
+}
+
+function diagnosticBelongsToRoot(
+	file: string,
+	root: string,
+	projects: Array<{ root: string; key: string }> = [],
+): boolean {
+	// Ambiguous legacy paths must remain blocking, not be silently excluded.
+	if (typeof file !== "string" || !isAbsolute(file)) return true;
+	const physicalRoot = physicalPath(root);
+	const physicalFile = physicalPath(file);
+	if (
+		physicalFile === physicalRoot ||
+		isWithinDirectory(physicalFile, physicalRoot)
+	)
+		return true;
+	return projects.some((project) => {
+		if (typeof project.root !== "string" || !isAbsolute(project.root))
+			return true;
+		const projectRoot = physicalPath(project.root);
+		return (
+			projectRoot === physicalRoot ||
+			isWithinDirectory(projectRoot, physicalRoot) ||
+			isWithinDirectory(physicalRoot, projectRoot)
+		);
+	});
 }
 
 function combineProjects(
@@ -1098,8 +1124,20 @@ export function createLinterOrchestrator(
 			)
 				unresolved.delete(file);
 		}
-		if (unresolved.size > 0) {
-			const entries = [...unresolved.entries()];
+		// Explicit external checks still report their failures in this run, but
+		// their retained diagnostics must not contaminate unrelated workspace runs.
+		const runOwned = new Set([
+			...filesToLint,
+			...checked,
+			...result.affectedFiles,
+			...(result.toolErrorFiles ?? []),
+		]);
+		const entries = [...unresolved.entries()].filter(
+			([file, value]) =>
+				runOwned.has(file) ||
+				diagnosticBelongsToRoot(file, runRoot, value.projects),
+		);
+		if (entries.length > 0) {
 			const affectedFiles = entries
 				.filter(([, value]) => value.kind === "findings")
 				.map(([file]) => file);
@@ -1473,7 +1511,16 @@ export function createLinterOrchestrator(
 							? ("findings" as const)
 							: ("tool-error" as const),
 				}));
-			for (const item of saved)
+			for (const item of saved) {
+				const projects =
+					"projects" in item && Array.isArray(item.projects)
+						? item.projects.filter(
+								(p): p is { root: string; key: string } =>
+									typeof p?.root === "string" && typeof p?.key === "string",
+							)
+						: undefined;
+				// Foreign diagnostics remain in branch history, not this root's latch.
+				if (!diagnosticBelongsToRoot(item.file, cwd(), projects)) continue;
 				unresolved.set(item.file, {
 					kind: item.kind,
 					configurationOnly:
@@ -1482,19 +1529,14 @@ export function createLinterOrchestrator(
 							: undefined,
 					requiresFileCheck:
 						!("requiresFileCheck" in item) || item.requiresFileCheck !== false,
-					projects:
-						"projects" in item && Array.isArray(item.projects)
-							? item.projects.filter(
-									(p): p is { root: string; key: string } =>
-										typeof p?.root === "string" && typeof p?.key === "string",
-								)
-							: undefined,
+					projects,
 					toolError:
 						"toolError" in item
 							? item.toolError === true
 							: item.kind === "tool-error",
 					report: `Prior validation for ${item.file} is unresolved; rerun this file to refresh diagnostics.`,
 				});
+			}
 			break;
 		}
 		await overflowTail.catch(() => undefined);
