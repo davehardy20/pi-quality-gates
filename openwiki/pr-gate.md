@@ -116,9 +116,11 @@ Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.
 reviewed as a full initial snapshot when the default base is that same commit
 or the default `HEAD~1` fallback has no parent. Parent headers are read from the
 original commit object, without replacement refs; shallow history alone is not
-proof of an initial commit. Active replacement refs also prevent initial-scope
-selection, so the root diff and captured file reads cannot see different
-content. A distinct default baseline and every explicit comparison keep their
+proof of an initial commit. Git's effective parent list must also be empty:
+grafts can add parents without changing the raw object, and `--root` would
+otherwise compare against those parents instead of including the full snapshot.
+Active replacement refs also prevent initial-scope selection, so the root diff
+and captured file reads cannot see different content. A distinct default baseline and every explicit comparison keep their
 existing meaning, including empty/invalid ranges.
 
 The internal scope `:initial:<HEAD SHA>` is not a Git ref. Listing, line counts

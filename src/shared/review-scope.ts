@@ -569,6 +569,20 @@ async function isInitialCommit(cwd: string, sha: string): Promise<boolean> {
 	);
 	const headers = result.stdout.split("\n\n", 1)[0] ?? "";
 	if (!headers.startsWith("tree ") || /^parent /m.test(headers)) return false;
+	// Grafts can add parents without replacing the commit object. Require
+	// the ancestry used by diff-tree to agree with the raw zero-parent proof.
+	const ancestry = await runGit(
+		[
+			"--no-replace-objects",
+			"rev-list",
+			"--parents",
+			"--max-count=1",
+			sha,
+			"--",
+		],
+		cwd,
+	);
+	if (ancestry.stdout.trim() !== sha) return false;
 	// Captured checkout/file reads may honor replacement refs even though
 	// the pinned root diff does not. Never mix those two views of a commit.
 	const replacements = await runGit(

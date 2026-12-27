@@ -209,6 +209,52 @@ describe.each(["sha1", "sha256"] as const)(
 			expect(result.promptBudgetExceeded).toBe(true);
 		});
 
+		it("rejects grafted default-branch roots rather than omitting initial files", async () => {
+			const f = fixture(format);
+			const changed = "café '$ file.txt";
+			writeFileSync(join(f.cwd, changed), "grafted parent content\n");
+			f.git("add", "--", changed);
+			const tree = f.git("write-tree");
+			const parent = f.git("commit-tree", tree, "-m", "grafted parent");
+			f.git("restore", "--staged", "--worktree", "--", changed);
+			writeFileSync(
+				join(f.cwd, ".git", "info", "grafts"),
+				`${f.head} ${parent}\n`,
+			);
+			// Demonstrate the unsafe native root diff: the unchanged file is absent.
+			expect(
+				f
+					.git(
+						"--no-replace-objects",
+						"diff-tree",
+						"--root",
+						"--no-commit-id",
+						"-r",
+						"--name-only",
+						"-z",
+						f.head,
+						"--",
+					)
+					.split("\0")
+					.filter(Boolean),
+			).toEqual([changed]);
+			expect(await resolveInitialCommitReviewBase(f.cwd, "main", f.head)).toBe(
+				"main",
+			);
+			const rejected = await review(f);
+			expect(rejected.result.blocked).toBe(true);
+			expect(rejected.runAttempt).not.toHaveBeenCalled();
+			expect(rejected.tokens.hasPass(f.head)).toBe(false);
+			const forced = `:initial:${f.head}`;
+			await expect(listChangedFilesSinceBase(f.cwd, forced)).rejects.toThrow();
+			await expect(
+				countDiffLinesFast([changed, "first.txt"], f.cwd, forced),
+			).rejects.toThrow();
+			await expect(
+				gatherDiff([changed, "first.txt"], f.cwd, 4000, forced),
+			).rejects.toThrow();
+		});
+
 		it("preserves a valid parent fallback supplied by grafted history", async () => {
 			const f = fixture(format);
 			f.git("branch", "-m", "trunk");
@@ -228,16 +274,23 @@ describe.each(["sha1", "sha256"] as const)(
 			expect((await review(f)).runAttempt).toHaveBeenCalledOnce();
 		});
 
-		it.each(["HEAD", "main", "missing-ref", "HEAD^{tree}"])(
-			"does not expand the explicit base %s",
-			async (baseRef) => {
-				const f = fixture(format);
-				const result = await review(f, baseRef);
-				expect(result.runAttempt).not.toHaveBeenCalled();
-				expect(result.result.blocked).toBe(true);
-				expect(result.tokens.hasPass(f.head)).toBe(false);
-			},
-		);
+		it.each([
+			"HEAD",
+			"main",
+			"missing-ref",
+			"HEAD^{tree}",
+			":initial:HEAD",
+			":initial:invalid",
+		])("does not expand the explicit base %s", async (baseRef) => {
+			const f = fixture(format);
+			const result = await review(
+				f,
+				baseRef === ":initial:HEAD" ? `:initial:${f.head}` : baseRef,
+			);
+			expect(result.runAttempt).not.toHaveBeenCalled();
+			expect(result.result.blocked).toBe(true);
+			expect(result.tokens.hasPass(f.head)).toBe(false);
+		});
 
 		it("keeps ordinary same-HEAD comparisons empty after another commit", async () => {
 			const f = fixture(format);

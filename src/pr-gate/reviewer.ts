@@ -430,7 +430,8 @@ export function createReviewerExecution(
           input.files,
           input.cwd,
           input.config.maxDiffLines,
-          input.baseRef, // omitted for post-turn working-tree review
+          // Forward PR/initial scopes; undefined only for post-turn working-tree review.
+          input.baseRef,
           input.filterOptions,
           input.config.useStructuredHunks === true,
         );
