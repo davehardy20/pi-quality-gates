@@ -274,6 +274,39 @@ describe("bounded dependency file writes", () => {
 });
 
 describe("captured review checkout", () => {
+	it("preserves the pinned initial scope and diff in the detached checkout", async () => {
+		const f = fixture();
+		const base = `:initial:${f.sha}`;
+		const runAttempt = vi.fn(async (input: ReviewerAttemptInput) => {
+			expect(input.baseRef).toBe(base);
+			expect(input.headSha).toBe(f.sha);
+			expect(input.diff).toBe("+captured source\n");
+			expect(input.cwd).not.toBe(f.cwd);
+			expect(readFileSync(join(input.cwd, "source.ts"), "utf8")).toBe(
+				"captured source\n",
+			);
+			expect(
+				execFileSync("git", ["rev-parse", "HEAD"], {
+					cwd: input.cwd,
+					encoding: "utf8",
+				}).trim(),
+			).toBe(f.sha);
+			return pass;
+		});
+		const result = await createImmutableReviewerExecution({
+			runAttempt,
+		}).runAttempt({
+			task: "review the initial snapshot",
+			files: ["source.ts"],
+			cwd: f.cwd,
+			headSha: f.sha,
+			baseRef: base,
+			diff: "+captured source\n",
+			config: PR_REVIEW_CONFIG,
+		});
+		expect(runAttempt).toHaveBeenCalledOnce();
+		expect(result.report?.status).toBe("PASS");
+	});
 	it.each([false, true])(
 		"records only confirmed owned material after integrity and cleanup (truncated=%s)",
 		async (truncated) => {
