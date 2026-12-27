@@ -80,7 +80,7 @@ async function fixture(
 	const runChecks = vi.fn(run);
 	const roots: string[] = [];
 	const ctx = {
-		cwd: options?.cwd,
+		cwd: options?.cwd ?? "/repo",
 		hasUI: false,
 		isIdle: () => true,
 		sessionManager: {
@@ -1849,6 +1849,137 @@ describe("post-turn linter state transitions", () => {
 		await f.turn([b]);
 		expect(isLinterClean(f.ctx as never)).toBe(false);
 	});
+
+	it.each(["unresolvedFiles", "affectedFiles", "files"] as const)(
+		"does not restore foreign-workspace failures from %s into the active workspace",
+		async (field) => {
+			const foreign = "/repo-neighbor/bad.ts";
+			const f = await fixture(async (files) => clean(files));
+			const persisted = {
+				customType: "post-turn-linter-status",
+				details: {
+					status: "tool-error",
+					root: "/repo",
+					[field]:
+						field === "unresolvedFiles"
+							? [{ file: foreign, kind: "tool-error", toolError: true }]
+							: [foreign],
+				},
+			};
+			f.messages.push(persisted);
+			await f.orchestrator.initialize(f.ctx as never);
+			await f.turn([b]);
+			expect(isLinterClean(f.ctx as never)).toBe(true);
+			expect(f.runChecks).toHaveBeenCalledTimes(1);
+			expect(f.runChecks.mock.calls[0][0]).toEqual([b]);
+			// Preserve the original report; do not validate or rewrite the other workspace.
+			expect(f.messages).toContain(persisted);
+		},
+	);
+
+	it("reports fresh foreign failures without latching them onto unrelated workspace checks", async () => {
+		const foreign = "/elsewhere/bad.ts";
+		let failCurrent = true;
+		const f = await fixture(async (files) =>
+			files.includes(foreign)
+				? {
+						...clean(files),
+						kind: "findings",
+						report: `${foreign}:1:1 ERROR fixture`,
+						affectedFiles: [foreign],
+						signature: "foreign-finding",
+					}
+				: files.includes(a) && failCurrent
+					? findings(files)
+					: clean(files),
+		);
+		await f.turn([foreign]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		await f.turn([b]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		expect(f.messages.at(-1)?.details).toMatchObject({
+			affectedFiles: [a],
+			unresolvedFiles: expect.arrayContaining([
+				expect.objectContaining({ file: a }),
+				expect.objectContaining({ file: foreign }),
+			]),
+		});
+		await f.orchestrator.initialize(f.ctx as never);
+		await f.turn([b]);
+		expect(isLinterClean(f.ctx as never)).toBe(false);
+		failCurrent = false;
+		await f.turn([a]);
+		expect(isLinterClean(f.ctx as never)).toBe(true);
+	});
+
+	it.each([
+		{ cwd: "/repo", projectRoot: "/repo" },
+		{ cwd: "/repo", projectRoot: "/repo/nested" },
+		{ cwd: "/repo/module", projectRoot: "/repo" },
+	])(
+		"keeps external diagnostics blocking for project $projectRoot from workspace $cwd",
+		async ({ cwd, projectRoot }) => {
+			const f = await fixture(async (files) => clean(files), 0, { cwd });
+			f.messages.push({
+				customType: "post-turn-linter-status",
+				details: {
+					status: "tool-error",
+					root: cwd,
+					unresolvedFiles: [
+						{
+							file: "/elsewhere/dependency.go",
+							kind: "tool-error",
+							toolError: true,
+							requiresFileCheck: false,
+							projects: [{ root: projectRoot, key: "go-vet" }],
+						},
+					],
+				},
+			});
+			await f.orchestrator.initialize(f.ctx as never);
+			await f.turn([b]);
+			expect(isLinterClean(f.ctx as never)).toBe(false);
+		},
+	);
+
+	it.each(["root-alias", "file-escape"] as const)(
+		"uses physical workspace ownership for %s diagnostics",
+		async (kind) => {
+			const root = realpathSync(mkdtempSync(join(tmpdir(), "qg-workspace-")));
+			queueRoots.push(root);
+			const workspace = join(root, "workspace");
+			mkdirSync(workspace);
+			const target = join(root, "alias");
+			const original = join(workspace, "bad.ts");
+			writeFileSync(original, "const bad = true;\n");
+			const sibling = join(workspace, "other.ts");
+			writeFileSync(sibling, "const other = true;\n");
+			let cwd = workspace;
+			let file = original;
+			if (kind === "root-alias") {
+				symlinkSync(workspace, target, "dir");
+				cwd = target;
+			} else {
+				writeFileSync(target, "const external = true;\n");
+				file = join(workspace, "escape.ts");
+				symlinkSync(target, file);
+			}
+			const f = await fixture(async (files) => clean(files), 0, { cwd });
+			f.messages.push({
+				customType: "post-turn-linter-status",
+				details: {
+					status: "tool-error",
+					root: cwd,
+					unresolvedFiles: [{ file, kind: "tool-error", toolError: true }],
+				},
+			});
+			await f.orchestrator.initialize(f.ctx as never);
+			await f.turn([sibling]);
+			expect(isLinterClean(f.ctx as never)).toBe(kind === "file-escape");
+		},
+	);
 
 	it("restores unresolved per-file status after session initialization", async () => {
 		let fail = true;

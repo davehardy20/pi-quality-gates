@@ -16,13 +16,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	__test__,
 	resolveBiomeExecution,
 } from "../src/linter/adapters/biome-command.js";
 import { createCliAdapter } from "../src/linter/adapters/cli.js";
 import type { CliLinterDefinition } from "../src/linter/types.js";
+
+let fixtureConfigPath = "";
 
 const roots: string[] = [];
 const nativeVersion: string = JSON.parse(
@@ -190,12 +192,31 @@ resolveBiomeExecution("biome", ["check"], process.argv[2], {configPath: require(
 	}).trim();
 }
 
+beforeEach(() => {
+	// Real policy loading, isolated from the developer machine's Biome override.
+	const home = tempRoot();
+	vi.stubEnv("HOME", home);
+	vi.stubEnv("USERPROFILE", home);
+	fixtureConfigPath = join(home, ".pi", "toolchain.json");
+});
+
 afterEach(() => {
+	vi.unstubAllEnvs();
 	for (const root of roots.splice(0))
 		rmSync(root, { recursive: true, force: true });
 });
 
 describe("project Biome selection", () => {
+	it("reads the fixture-owned default policy through the real configuration parser", async () => {
+		const target = project(tempRoot(), "invalid-default-policy");
+		put(fixtureConfigPath, "{}");
+		expect(
+			await resolveBiomeExecution("biome", ["check"], target.root),
+		).toMatchObject({
+			error: expect.stringContaining("Invalid global toolchain configuration"),
+		});
+	});
+
 	it("rejects an installed version outside a declared dependency range", async () => {
 		const target = project(tempRoot(), "incompatible-range");
 		put(
