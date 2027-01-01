@@ -33,6 +33,7 @@ export const DEFAULT_GATED_ACTIONS: ReadonlySet<string> = new Set([
 export interface PushGateHookDeps {
 	/** The PASS token store shared with the review-result observation path. */
 	tokens: PassTokenStore;
+	getTokens?: (input: ToolCallEventLike["input"]) => PassTokenStore;
 	/** Returns the HEAD sha for the tool call target. Empty string if unknown (fails closed). */
 	getHeadSha: (input: ToolCallEventLike["input"]) => string;
 	/** Whether the gate is enabled. Default: always on. */
@@ -98,8 +99,10 @@ export function registerPushGateHook(
 		// Fail-safe HEAD resolution: if we cannot prove which sha is being pushed,
 		// block. An empty/throwing getter must never allow a mutating action.
 		let headSha: string;
+		let tokens: PassTokenStore;
 		try {
 			headSha = deps.getHeadSha(event.input ?? {});
+			tokens = deps.getTokens?.(event.input ?? {}) ?? deps.tokens;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return {
@@ -126,7 +129,7 @@ export function registerPushGateHook(
 			action: action as GateAction,
 			headSha,
 			baseSha,
-			tokens: deps.tokens,
+			tokens,
 		});
 
 		switch (decision.verdict) {

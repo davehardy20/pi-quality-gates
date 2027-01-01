@@ -8,6 +8,12 @@ import {
 	type OutcomeRegistry,
 	type ReviewOutcome,
 } from "./review-outcome.js";
+import {
+	parseReviewArgs,
+	resolveReviewTarget,
+	reviewGit,
+	reviewGitRoot,
+} from "./review-target.js";
 /**
  * pr-gate extension entry — wires the push gate hook and /pr-review command
  * into a Pi extension.
@@ -27,7 +33,6 @@ import {
  *     -> on CRITICAL security, escalate for human ack
  */
 
-import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type {
 	ExtensionAPI,
@@ -86,11 +91,7 @@ export const DEFAULT_PR_GATE_CONFIG: PrGateConfig = {
  */
 export function resolveHeadSha(cwd: string): string {
 	try {
-		const sha = execSync("git rev-parse HEAD", {
-			cwd,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim();
+		const sha = reviewGit(cwd, ["rev-parse", "HEAD"]);
 		return sha || "";
 	} catch {
 		return "";
@@ -116,6 +117,37 @@ export function createPrGateState(
 	};
 }
 
+const targetStates = new WeakMap<PrGateState, Map<string, PrGateState>>();
+/** Each worktree owns independent tokens, incremental baseline and outcome cache. */
+export function repositoryReviewState(
+	state: PrGateState,
+	cwd: string,
+): PrGateState {
+	let root: string;
+	try {
+		root = reviewGitRoot(cwd);
+	} catch {
+		return state;
+	}
+	let states = targetStates.get(state);
+	if (!states) {
+		states = new Map();
+		targetStates.set(state, states);
+	}
+	let target = states.get(root);
+	if (!target) {
+		target = createPrGateState();
+		target.config = state.config;
+		states.set(root, target);
+	}
+	return target;
+}
+function clearRepositoryStates(state: PrGateState): void {
+	for (const target of targetStates.get(state)?.values() ?? [])
+		target.tokens.clear();
+	targetStates.delete(state);
+}
+
 interface ReviewerBridgeStatus {
 	pending: ReadonlyArray<{ requestId: string; headSha: string }>;
 	lastDiagnostic: {
@@ -134,10 +166,12 @@ function sendPrReviewStatus(
 	reviewerBridge?: { getStatus: () => ReviewerBridgeStatus },
 	coordinator?: ReviewCoordinator,
 ): void {
+	ctx = { ...ctx, cwd: resolveReviewTarget(ctx.cwd) };
+	state = repositoryReviewState(state, ctx.cwd);
 	const headSha = resolveHeadSha(ctx.cwd);
 	const hasPass = headSha ? state.tokens.hasPass(headSha) : false;
 	const status = reviewerBridge?.getStatus();
-	const reviewState = coordinator?.getStatus();
+	const reviewState = coordinator?.getStatus(ctx.cwd);
 	const pendingLines: string[] = [];
 	if (reviewState?.active) {
 		const run = reviewState.active;
@@ -171,6 +205,7 @@ function sendPrReviewStatus(
 		customType: "pr-review-status",
 		content: [
 			`PR gate enabled: ${state.config.enabled}`,
+			`Repository: ${ctx.cwd}`,
 			`HEAD sha: ${headSha || "(unknown)"}`,
 			`HEAD has PASS: ${hasPass}`,
 			`Total PASS tokens: ${state.tokens.size}`,
@@ -193,6 +228,7 @@ function sendPrReviewStatus(
 		].join("\n"),
 		display: true,
 		details: {
+			cwd: ctx.cwd,
 			headSha,
 			hasPass,
 			enabled: state.config.enabled,
@@ -258,6 +294,11 @@ export default function prGateExtension(
 
 	registerPushGateHook(pi, {
 		tokens: state.tokens,
+		getTokens: (input) =>
+			repositoryReviewState(
+				state,
+				typeof input.cwd === "string" ? input.cwd : process.cwd(),
+			).tokens,
 		getHeadSha: (input) => {
 			// Best-effort; the hook fails closed on empty/throw. Prefer the
 			// mutating tool call cwd so cross-repo pushes are reviewed/gated
@@ -281,7 +322,7 @@ export default function prGateExtension(
 			createOrchestratorReviewerExecution
 		)(pi, {
 			deadlineAdapter: deps.orchestratorDeadlineAdapter,
-			resolveHeadSha: () => resolveHead(process.cwd()),
+			resolveHeadSha: (cwd) => resolveHead(cwd ?? process.cwd()),
 		});
 	}
 	const reviewerExecution: ReviewerExecution = orchestratorReviewer
@@ -321,6 +362,8 @@ export default function prGateExtension(
 	const coordinator = createReviewCoordinator({
 		pi,
 		resolveHeadSha: resolveHead,
+		resolveTarget: resolveReviewTarget,
+		getTargetState: repositoryReviewState,
 		dispatch,
 	});
 
@@ -328,6 +371,7 @@ export default function prGateExtension(
 		const cleanup = coordinator.dispose();
 		orchestratorReviewer?.dispose();
 		state.tokens.clear();
+		clearRepositoryStates(state);
 		await cleanup;
 	});
 
@@ -367,17 +411,45 @@ export default function prGateExtension(
 		description:
 			"Run a PR review for the current HEAD, then stamp a PASS token if clean. Required before gh_safe push / pr_create when the gate is enabled.",
 		handler: async (args, ctx: ExtensionContext) => {
-			const rawArgs = (args ?? "").trim();
-			if (rawArgs === "status" || rawArgs === "--status") {
-				sendPrReviewStatus(pi, state, ctx, orchestratorReviewer, coordinator);
+			let parsed: ReturnType<typeof parseReviewArgs>;
+			try {
+				parsed = parseReviewArgs(args ?? "");
+			} catch {
+				pi.sendMessage({
+					customType: "pr-review-status",
+					content:
+						"Use /pr-review [baseRef] [--cwd <absolute repository>] [--status].",
+					display: true,
+				});
 				return;
 			}
-
-			const baseRef = rawArgs || undefined;
+			if (parsed.status) {
+				try {
+					const cwd =
+						parsed.cwd === undefined
+							? (coordinator.getStatus().active?.cwd ?? ctx.cwd)
+							: coordinator.resolveTarget(ctx.cwd, parsed.cwd);
+					sendPrReviewStatus(
+						pi,
+						state,
+						{ ...ctx, cwd },
+						orchestratorReviewer,
+						coordinator,
+					);
+				} catch {
+					pi.sendMessage({
+						customType: "pr-review-status",
+						content: "Invalid or disallowed review cwd.",
+						display: true,
+					});
+				}
+				return;
+			}
 			const result = coordinator.startReview({
 				ctx,
 				state,
-				baseRef,
+				cwd: parsed.cwd,
+				baseRef: parsed.positional,
 				origin: "command",
 			});
 			sendKickoffMessage(result);
@@ -413,21 +485,31 @@ export default function prGateExtension(
 	pi.registerCommand("pr-review-cancel", {
 		description:
 			"Cancel this session's active PR review; optional runId protects a successor run.",
-		handler: async (args) => {
-			const runId = (args ?? "").trim() || undefined;
-			if (runId && (runId.length > 128 || /\s/.test(runId))) {
-				pi.sendMessage(
-					{
-						customType: "pr-review-status",
-						content:
-							"Use /pr-review-cancel [runId] with one bounded run identity.",
-						display: true,
-					},
-					{ triggerTurn: false },
-				);
+		handler: async (args, ctx: ExtensionContext) => {
+			let runId: string | undefined;
+			let cwd: string | undefined;
+			try {
+				const parsed = parseReviewArgs(args ?? "");
+				runId = parsed.positional;
+				if (
+					parsed.status ||
+					(runId && (runId.length > 128 || /\s/.test(runId)))
+				)
+					throw new Error("arguments");
+				cwd =
+					parsed.cwd === undefined
+						? undefined
+						: coordinator.resolveTarget(ctx.cwd, parsed.cwd);
+			} catch {
+				pi.sendMessage({
+					customType: "pr-review-status",
+					content:
+						"Use /pr-review-cancel [runId] [--cwd <absolute repository>].",
+					display: true,
+				});
 				return;
 			}
-			const result = coordinator.cancelReview(runId);
+			const result = coordinator.cancelReview(runId, cwd);
 			pi.sendMessage(
 				{
 					customType: "pr-review-status",
@@ -443,14 +525,37 @@ export default function prGateExtension(
 	pi.registerCommand("pr-review-status", {
 		description:
 			"Show PR review gate status without running a review or treating status as a base ref.",
-		handler: async (_args, ctx: ExtensionContext) => {
-			sendPrReviewStatus(pi, state, ctx, orchestratorReviewer, coordinator);
+		handler: async (args, ctx: ExtensionContext) => {
+			try {
+				const parsed = parseReviewArgs(args ?? "");
+				if (parsed.positional) throw new Error("arguments");
+				const cwd =
+					parsed.cwd === undefined
+						? (coordinator.getStatus().active?.cwd ??
+							coordinator.getStatus().lastTerminal?.cwd ??
+							ctx.cwd)
+						: coordinator.resolveTarget(ctx.cwd, parsed.cwd);
+				sendPrReviewStatus(
+					pi,
+					state,
+					{ ...ctx, cwd },
+					orchestratorReviewer,
+					coordinator,
+				);
+			} catch {
+				pi.sendMessage({
+					customType: "pr-review-status",
+					content: "Use /pr-review-status [--cwd <absolute repository>].",
+					display: true,
+				});
+			}
 		},
 	});
 
 	pi.registerCommand("pr-gate-status", {
 		description: "Show PR review gate state: enabled, HEAD sha, PASS tokens.",
 		handler: async (_args, ctx: ExtensionContext) => {
+			const targetState = repositoryReviewState(state, ctx.cwd);
 			const headSha = resolveHead(ctx.cwd);
 			pi.sendMessage({
 				customType: "pr-gate-status",
@@ -458,8 +563,8 @@ export default function prGateExtension(
 					`PR gate enabled: ${state.config.enabled}`,
 					`Gated actions: ${[...state.config.gatedActions].join(", ")}`,
 					`HEAD sha: ${headSha || "(unknown)"}`,
-					`HEAD has PASS: ${headSha ? state.tokens.hasPass(headSha) : false}`,
-					`Total PASS tokens: ${state.tokens.size}`,
+					`HEAD has PASS: ${headSha ? targetState.tokens.hasPass(headSha) : false}`,
+					`Total PASS tokens: ${targetState.tokens.size}`,
 				].join("\n"),
 				display: true,
 			});
@@ -470,6 +575,7 @@ export default function prGateExtension(
 		description:
 			"Simulate a git_safe push tool_call to verify the gate blocks without a PASS token.",
 		handler: async (_args, ctx: ExtensionContext) => {
+			const targetState = repositoryReviewState(state, ctx.cwd);
 			const headSha = resolveHead(ctx.cwd);
 
 			if (!state.config.enabled) {
@@ -490,7 +596,7 @@ export default function prGateExtension(
 				action: "push",
 				headSha,
 				baseSha: "unknown",
-				tokens: state.tokens,
+				tokens: targetState.tokens,
 			});
 
 			if (decision.verdict === "allow") {
@@ -502,7 +608,7 @@ export default function prGateExtension(
 					details: {
 						headSha,
 						verdict: decision.verdict,
-						hasPass: state.tokens.hasPass(headSha),
+						hasPass: targetState.tokens.hasPass(headSha),
 					},
 				});
 				return;
@@ -515,7 +621,7 @@ export default function prGateExtension(
 				details: {
 					headSha,
 					verdict: decision.verdict,
-					hasPass: state.tokens.hasPass(headSha),
+					hasPass: targetState.tokens.hasPass(headSha),
 				},
 			});
 		},

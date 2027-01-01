@@ -3,6 +3,7 @@ import {
 	cachedReviewOutcome,
 	type ReviewOutcome,
 } from "./review-outcome.js";
+import { ReviewTargetError, resolveReviewTarget } from "./review-target.js";
 /**
  * Shared PR-review coordinator — the single seam used by BOTH the human
  * `/pr-review` command and the agent-callable `pr_review` custom tool.
@@ -52,6 +53,7 @@ import {
  * dispatch result + sidecar/report hygiene.
  */
 export interface ReviewKickoffResult {
+	cwd?: string;
 	outcome?: ReviewOutcome;
 	/** "started" | "already-passed" | "in-progress" | "blocked" | "disabled" */
 	status: ReviewKickoffStatus;
@@ -81,6 +83,8 @@ export interface ReviewCoordinatorDeps {
 	pi: ExtensionAPI;
 	/** Resolve the current HEAD sha for a cwd. */
 	resolveHeadSha: (cwd: string) => string;
+	resolveTarget?: (sessionCwd: string, requested?: string) => string;
+	getTargetState?: (state: PrGateState, cwd: string) => PrGateState;
 	/** The single shared dispatch instance (command + tool parity). */
 	dispatch: {
 		dispatch: (input: PrReviewDispatchInput) => Promise<PrReviewDispatchResult>;
@@ -91,6 +95,7 @@ export interface StartReviewInput {
 	/** Optional strict task data; validated before any repository/auth work. */
 	brief?: unknown;
 	ctx: ExtensionContext;
+	cwd?: string;
 	state: PrGateState;
 	/** Explicit base ref — when set, always treated as an intentional re-review. */
 	baseRef?: string;
@@ -112,8 +117,9 @@ export interface ReviewCoordinator {
 	startReview(input: StartReviewInput): ReviewKickoffResult;
 	/** Whether a background review is currently running. */
 	isInProgress(): boolean;
-	getStatus(): ReviewCoordinatorStatus;
-	cancelReview(runId?: string): ReviewCancelResult;
+	getStatus(cwd?: string): ReviewCoordinatorStatus;
+	cancelReview(runId?: string, cwd?: string): ReviewCancelResult;
+	resolveTarget(sessionCwd: string, requested?: string): string;
 	/** Revoke authority/delivery synchronously; await actual owned cleanup on shutdown. */
 	dispose(): Promise<void>;
 }
@@ -121,6 +127,7 @@ export interface ReviewCoordinator {
 export interface ReviewRunSnapshot {
 	version: 1;
 	runId: string;
+	cwd?: string;
 	headSha: string;
 	/** Explicit/captured effective base, unknown until dispatch resolves it. */
 	baseRef: string | null;
@@ -178,10 +185,14 @@ export function createReviewCoordinator(
 		...run.snapshot,
 		elapsedMs: Math.max(0, Math.floor(performance.now() - run.monotonicStart)),
 	});
-	const getStatus = (): ReviewCoordinatorStatus => ({
+	const getStatus = (cwd?: string): ReviewCoordinatorStatus => ({
 		version: 1,
-		active: active ? snapshot(active) : null,
-		lastTerminal: lastTerminal ? { ...lastTerminal } : null,
+		active:
+			active && (!cwd || active.snapshot.cwd === cwd) ? snapshot(active) : null,
+		lastTerminal:
+			lastTerminal && (!cwd || lastTerminal.cwd === cwd)
+				? { ...lastTerminal }
+				: null,
 	});
 	function setStatus(run: Run, text: string): void {
 		if (disposed || active !== run) return;
@@ -345,12 +356,14 @@ export function createReviewCoordinator(
 	}
 	return {
 		isInProgress: () => Boolean(active),
+		resolveTarget: deps.resolveTarget ?? resolveReviewTarget,
 		getStatus,
-		cancelReview(runId) {
+		cancelReview(runId, cwd) {
 			if (!active) {
 				const previous =
 					lastTerminal?.phase === "cancelled" &&
-					(!runId || runId === lastTerminal.runId);
+					(!runId || runId === lastTerminal.runId) &&
+					(!cwd || cwd === lastTerminal.cwd);
 				return {
 					status: previous ? "cancelled" : "no-active",
 					message: previous
@@ -359,7 +372,10 @@ export function createReviewCoordinator(
 					run: previous && lastTerminal ? { ...lastTerminal } : null,
 				};
 			}
-			if (runId && runId !== active.snapshot.runId)
+			if (
+				(runId && runId !== active.snapshot.runId) ||
+				(cwd && cwd !== active.snapshot.cwd)
+			)
 				return {
 					status: "mismatched-run",
 					message:
@@ -400,8 +416,10 @@ export function createReviewCoordinator(
 			return shutdownCompletion;
 		},
 		startReview(input) {
-			const { ctx, state, baseRef, origin } = input;
+			let { ctx, state } = input;
+			const { baseRef, origin } = input;
 			let base = {
+				cwd: undefined as string | undefined,
 				headSha: "",
 				baseRef,
 				gateEnabled: state.config.enabled,
@@ -435,13 +453,22 @@ export function createReviewCoordinator(
 					ctx.sessionManager?.getBranch() ?? [],
 					input.brief,
 				);
-				const headSha = deps.resolveHeadSha(ctx.cwd);
-				base = { ...base, headSha };
+				const sessionCwd = resolveReviewTarget(ctx.cwd);
+				const cwd = (deps.resolveTarget ?? resolveReviewTarget)(
+					ctx.cwd,
+					input.cwd,
+				);
+				ctx = { ...ctx, cwd };
+				state = deps.getTargetState?.(state, cwd) ?? state;
+				const headSha = deps.resolveHeadSha(cwd);
+				base = { ...base, cwd, headSha, tokenCount: state.tokens.size };
 				// Explicit re-review revokes the requested HEAD even when another run owns the slot.
 				if (baseRef && headSha) state.tokens.invalidate(headSha);
 				if (active)
 					return {
 						...base,
+						cwd: active.snapshot.cwd,
+						tokenCount: active.state.tokens.size,
 						headSha: active.snapshot.headSha,
 						baseRef: active.snapshot.baseRef ?? undefined,
 						status: "in-progress",
@@ -461,7 +488,7 @@ export function createReviewCoordinator(
 							"PR gate is disabled. Reviews are not required; publication is not gated.",
 						started: false,
 					};
-				if (!isLinterClean(ctx))
+				if (!isLinterClean(ctx, sessionCwd))
 					return blocked(
 						"PR review gate: post-turn linter is not clean. Run /post-turn-linter-run and wait for a clean status before requesting a review.",
 					);
@@ -490,6 +517,7 @@ export function createReviewCoordinator(
 					snapshot: {
 						version: 1,
 						runId: randomUUID(),
+						cwd,
 						headSha,
 						baseRef: baseRef?.slice(0, 256) ?? null,
 						startedAt: Date.now(),
@@ -524,6 +552,7 @@ export function createReviewCoordinator(
 				void (async () => {
 					try {
 						const result = await deps.dispatch.dispatch({
+							sessionCwd,
 							ctx,
 							state,
 							pi: deps.pi,
@@ -587,7 +616,8 @@ export function createReviewCoordinator(
 				};
 			} catch (error) {
 				return blocked(
-					error instanceof ReviewBriefError
+					error instanceof ReviewBriefError ||
+						error instanceof ReviewTargetError
 						? error.message
 						: "PR review gate: could not prepare the review; nothing started.",
 				);

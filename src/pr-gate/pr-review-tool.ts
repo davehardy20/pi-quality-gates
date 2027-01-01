@@ -32,6 +32,7 @@ import type {
 
 /** Tool result details — compact structured kickoff state for the LLM/UI. */
 export interface PrReviewToolDetails {
+	cwd?: string;
 	outcome?: ReviewOutcome;
 	/** "started" | "already-passed" | "in-progress" | "blocked" | "disabled" */
 	status: string;
@@ -48,8 +49,18 @@ export interface PrReviewToolDetails {
 
 /** TypeBox input schema: an optional base ref for an intentional re-review. */
 export const PrReviewToolParams = Type.Object({
+	cwd: Type.Optional(
+		Type.String({
+			description:
+				"Explicit absolute or ~/ repository/worktree target; session cwd stays unchanged.",
+		}),
+	),
 	operation: Type.Optional(
-		Type.Union([Type.Literal("start"), Type.Literal("cancel")]),
+		Type.Union([
+			Type.Literal("start"),
+			Type.Literal("cancel"),
+			Type.Literal("status"),
+		]),
 	),
 	runId: Type.Optional(
 		Type.String({
@@ -113,7 +124,8 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		params: {
 			baseRef?: string;
 			brief?: ReviewBriefInput;
-			operation?: "start" | "cancel";
+			operation?: "start" | "cancel" | "status";
+			cwd?: string;
 			runId?: string;
 		},
 		signal: AbortSignal | undefined,
@@ -126,7 +138,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		name: "pr_review",
 		label: "PR Review",
 		description:
-			"Request a PR review for the current HEAD via the configured reviewer bridge (default host; orchestrator verifier child via PI_PR_REVIEW_BRIDGE=orchestrator — runs on the host, not in a container) to obtain the PASS token required by the PR gate before git_safe push / gh_safe pr_create. Asynchronous: returns kickoff state; the review completes in the background and emits a pr-review-pass message. Use operation=cancel with optional runId to stop an active review and wait for cleanup. Never publishes.",
+			"Request a PR review for the current HEAD via the configured reviewer bridge (default host; orchestrator verifier child via PI_PR_REVIEW_BRIDGE=orchestrator — runs on the host, not in a container) to obtain the PASS token required by the PR gate before git_safe push / gh_safe pr_create. Asynchronous: returns kickoff state; the review completes in the background and emits a pr-review-pass message. Use operation=status to poll the bound run, or operation=cancel with optional runId/cwd to stop an active review and wait for cleanup. Never publishes.",
 		promptSnippet:
 			"pr_review — request a PR review for the current HEAD via the configured reviewer bridge (default host); required to obtain the PASS token before git_safe push / gh_safe pr_create. Returns kickoff state; wait for the pr-review-pass message before publishing.",
 		promptGuidelines: [
@@ -148,10 +160,12 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 		): Promise<AgentToolResult<PrReviewToolDetails>> {
 			if (
 				signal?.aborted ||
-				(params.operation && !["start", "cancel"].includes(params.operation)) ||
-				(params.operation === "cancel" &&
+				(params.operation &&
+					!["start", "cancel", "status"].includes(params.operation)) ||
+				(["cancel", "status"].includes(params.operation ?? "") &&
 					(params.baseRef !== undefined || params.brief !== undefined)) ||
-				(params.operation !== "cancel" && params.runId !== undefined) ||
+				(!["cancel", "status"].includes(params.operation ?? "") &&
+					params.runId !== undefined) ||
 				(params.runId !== undefined &&
 					(typeof params.runId !== "string" ||
 						!params.runId.trim() ||
@@ -180,8 +194,53 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 					},
 				};
 			}
-			if (params.operation === "cancel") {
-				const result = coordinator.cancelReview(params.runId?.trim());
+			if (params.operation === "cancel" || params.operation === "status") {
+				let cwd: string | undefined;
+				try {
+					cwd =
+						params.cwd === undefined
+							? undefined
+							: coordinator.resolveTarget(ctx.cwd, params.cwd);
+				} catch {
+					return {
+						content: [
+							{
+								type: "text",
+								text: "Invalid or disallowed review cwd; nothing changed.",
+							},
+						],
+						details: {
+							status: "blocked",
+							headSha: "",
+							started: false,
+							gateEnabled: state.config.enabled,
+							tokenCount: state.tokens.size,
+						},
+					};
+				}
+				if (params.operation === "status") {
+					const status = coordinator.getStatus(cwd);
+					let run = status.active ?? status.lastTerminal ?? undefined;
+					if (params.runId && run?.runId !== params.runId) run = undefined;
+					return {
+						content: [
+							{
+								type: "text",
+								text: run ? JSON.stringify(run) : "No matching PR review.",
+							},
+						],
+						details: {
+							status: run?.phase ?? "no-active",
+							headSha: run?.headSha ?? "",
+							started: false,
+							gateEnabled: state.config.enabled,
+							tokenCount: state.tokens.size,
+							runId: run?.runId,
+							run,
+						},
+					};
+				}
+				const result = coordinator.cancelReview(params.runId?.trim(), cwd);
 				return {
 					content: [{ type: "text", text: result.message }],
 					details: {
@@ -202,6 +261,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 
 			const result = coordinator.startReview({
 				ctx,
+				cwd: params.cwd,
 				state,
 				baseRef,
 				brief: params.brief,
@@ -210,6 +270,7 @@ export function createPrReviewToolDefinition(deps: PrReviewToolDeps): {
 			});
 
 			const details: PrReviewToolDetails = {
+				cwd: result.cwd,
 				status: result.status,
 				outcome: result.outcome,
 				headSha: result.headSha,

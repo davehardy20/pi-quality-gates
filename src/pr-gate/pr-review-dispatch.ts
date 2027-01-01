@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -49,6 +48,7 @@ import {
 	type OutcomeRegistry,
 	type ReviewOutcome,
 } from "./review-outcome.js";
+import { reviewGit } from "./review-target.js";
 import {
 	classifyReviewerFailure,
 	type ReviewerExecution,
@@ -263,6 +263,8 @@ interface DispatchOutcomeFacts extends OutcomeFacts {
 }
 
 export interface PrReviewDispatchInput {
+	/** Canonical originating workspace; its unscoped linter status cannot describe another repository. */
+	sessionCwd?: string;
 	reviewBrief?: OwnerReviewBrief;
 	runId?: string;
 	ctx: ExtensionContext;
@@ -304,7 +306,11 @@ export interface PrReviewDispatchResult extends OwnedReviewState {
 	message: string;
 }
 
-export function isLinterClean(ctx: ExtensionContext): boolean {
+export function isLinterClean(
+	ctx: ExtensionContext,
+	sessionCwd?: string,
+): boolean {
+	if (sessionCwd !== undefined && sessionCwd !== ctx.cwd) return true;
 	const branch = ctx.sessionManager?.getBranch() ?? [];
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i] as {
@@ -402,10 +408,7 @@ type GitRefVerifier = (cwd: string, ref: string) => boolean;
 
 function verifyGitRef(cwd: string, ref: string): boolean {
 	try {
-		execFileSync("git", ["rev-parse", "--verify", ref], {
-			cwd,
-			stdio: ["ignore", "ignore", "ignore"],
-		});
+		reviewGit(cwd, ["rev-parse", "--verify", ref]);
 		return true;
 	} catch {
 		return false;
@@ -424,10 +427,7 @@ function verifyGitAncestry(
 	descendant: string,
 ): boolean {
 	try {
-		execFileSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
-			cwd,
-			stdio: ["ignore", "ignore", "ignore"],
-		});
+		reviewGit(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]);
 		return true;
 	} catch {
 		return false;
@@ -542,11 +542,7 @@ export function resolveDefaultBaseRef(
  */
 export function defaultIsWorktreeClean(cwd: string): boolean {
 	try {
-		const out = execFileSync("git", ["status", "--porcelain"], {
-			cwd,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		});
+		const out = reviewGit(cwd, ["status", "--porcelain"]);
 		return out.trim().length === 0;
 	} catch {
 		return false;
@@ -597,11 +593,7 @@ export function createPrReviewDispatch(
 	const deps: PrReviewDispatchDeps = {
 		getHeadSha: (cwd: string) => {
 			try {
-				return execFileSync("git", ["rev-parse", "HEAD"], {
-					cwd,
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "ignore"],
-				}).trim();
+				return reviewGit(cwd, ["rev-parse", "HEAD"]);
 			} catch {
 				return "";
 			}
@@ -1038,7 +1030,7 @@ export function createPrReviewDispatch(
 				message: "PR review was cancelled before preparation.",
 			};
 
-		if (!isLinterClean(ctx)) {
+		if (!isLinterClean(ctx, input.sessionCwd)) {
 			return {
 				report: null,
 				stamped: false,

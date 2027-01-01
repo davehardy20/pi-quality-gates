@@ -52,6 +52,7 @@ interface PendingReview {
 }
 
 interface KnownReview {
+	cwd?: string;
 	validation?: ReturnType<typeof createOrchestratorValidation>;
 	modelPolicy?: ReviewerModelPolicy;
 	modelVerified?: boolean;
@@ -112,6 +113,8 @@ export interface OrchestratorReviewDeadlineAdapter {
 	register(request: {
 		requestId: string;
 		headSha: string;
+		cwd?: string;
+		sourceCwd?: string;
 		deadline: ReviewDeadline;
 		signal: AbortSignal;
 		modelPolicy?: ReviewerModelPolicy;
@@ -134,7 +137,7 @@ export interface OrchestratorReviewerExecutionOptions {
 	 * Resolve the HEAD sha captured when runAttempt does not receive one.
 	 * This resolver is never used to stamp an uncorrelated result.
 	 */
-	resolveHeadSha?: () => string;
+	resolveHeadSha?: (cwd?: string) => string;
 }
 
 function createRequestId(): string {
@@ -197,6 +200,7 @@ function truncateMetadata(value: string | undefined, maxChars: number): string {
 
 function renderParentInstruction(input: {
 	requestId: string;
+	cwd?: string;
 	task: string;
 	reviewBrief?: OwnerReviewBrief;
 	files: string[];
@@ -219,6 +223,11 @@ function renderParentInstruction(input: {
 		`Run the PR review via the orchestrator verifier bridge now. Request id: ${input.requestId}.`,
 		"",
 		"Call the `orchestrate` tool with agentType `verifier` and profile `pr-review` and the bounded task below.",
+		...(input.cwd
+			? [
+					`Set the orchestrate cwd argument to exactly ${JSON.stringify(input.cwd)}. This captured checkout is the review/validation target; do not substitute the parent session folder.`,
+				]
+			: []),
 		"Do not review in the parent conversation. Do not use host mutation or publishing tools.",
 		"The full diff is deliberately absent from this follow-up. The verifier child must inspect the repository directly.",
 		"Return the verifier result normally so the PR gate can parse its `## Review Report` block.",
@@ -383,6 +392,9 @@ export function createOrchestratorReviewerExecution(
 			const known = matchedRequestId
 				? knownRequestHeads.get(matchedRequestId)
 				: undefined;
+			const targetMismatch = Boolean(
+				known?.cwd && event.input?.cwd !== known.cwd,
+			);
 			const correlatedHeadSha = known?.headSha ?? "";
 			const expired = Boolean(
 				known &&
@@ -472,6 +484,16 @@ export function createOrchestratorReviewerExecution(
 					review.resolve(
 						refuse(
 							"Reviewer model selection was not verified by the trusted runtime; PASS refused.",
+							review.headSha,
+							matchedRequestId,
+						),
+					);
+					return true;
+				}
+				if (targetMismatch) {
+					review.resolve(
+						refuse(
+							"Reviewer result cwd did not match its captured checkout; PASS refused.",
 							review.headSha,
 							matchedRequestId,
 						),
@@ -576,10 +598,11 @@ export function createOrchestratorReviewerExecution(
 				if (deadline.remainingMs() <= 0)
 					return reviewDeadlineExceeded(deadline);
 				const requestId = createRequestId();
-				const command = `orchestrate agentType=verifier profile=pr-review requestId=${requestId}`;
-				const headSha = input.headSha || resolveHeadSha() || "";
+				const command = `orchestrate agentType=verifier profile=pr-review requestId=${requestId}${input.cwd ? ` cwd=${JSON.stringify(input.cwd)}` : ""}`;
+				const headSha = input.headSha || resolveHeadSha(input.cwd) || "";
 				const instruction = renderParentInstruction({
 					requestId,
+					cwd: input.cwd,
 					task: input.task,
 					reviewBrief: input.reviewBrief,
 					files: input.files,
@@ -614,6 +637,7 @@ export function createOrchestratorReviewerExecution(
 				if (deadline.remainingMs() <= 0)
 					return reviewDeadlineExceeded(deadline);
 				const known: KnownReview = {
+					cwd: input.cwd,
 					validation: manifest?.calls.length
 						? createOrchestratorValidation(manifest)
 						: undefined,
@@ -632,6 +656,8 @@ export function createOrchestratorReviewerExecution(
 					registration = adapter.register({
 						requestId,
 						headSha,
+						cwd: input.cwd,
+						sourceCwd: input.sourceCwd,
 						deadline,
 						signal: controller.signal,
 						modelPolicy: input.config.reviewerModelPolicy,
