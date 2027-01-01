@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -49,6 +48,7 @@ import {
 	type OutcomeRegistry,
 	type ReviewOutcome,
 } from "./review-outcome.js";
+import { reviewGit } from "./review-target.js";
 import {
 	classifyReviewerFailure,
 	type ReviewerExecution,
@@ -408,10 +408,7 @@ type GitRefVerifier = (cwd: string, ref: string) => boolean;
 
 function verifyGitRef(cwd: string, ref: string): boolean {
 	try {
-		execFileSync("/usr/bin/git", ["rev-parse", "--verify", ref], {
-			cwd,
-			stdio: ["ignore", "ignore", "ignore"],
-		});
+		reviewGit(cwd, ["rev-parse", "--verify", ref]);
 		return true;
 	} catch {
 		return false;
@@ -430,14 +427,7 @@ function verifyGitAncestry(
 	descendant: string,
 ): boolean {
 	try {
-		execFileSync(
-			"/usr/bin/git",
-			["merge-base", "--is-ancestor", ancestor, descendant],
-			{
-				cwd,
-				stdio: ["ignore", "ignore", "ignore"],
-			},
-		);
+		reviewGit(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]);
 		return true;
 	} catch {
 		return false;
@@ -552,11 +542,7 @@ export function resolveDefaultBaseRef(
  */
 export function defaultIsWorktreeClean(cwd: string): boolean {
 	try {
-		const out = execFileSync("/usr/bin/git", ["status", "--porcelain"], {
-			cwd,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		});
+		const out = reviewGit(cwd, ["status", "--porcelain"]);
 		return out.trim().length === 0;
 	} catch {
 		return false;
@@ -607,11 +593,7 @@ export function createPrReviewDispatch(
 	const deps: PrReviewDispatchDeps = {
 		getHeadSha: (cwd: string) => {
 			try {
-				return execFileSync("/usr/bin/git", ["rev-parse", "HEAD"], {
-					cwd,
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "ignore"],
-				}).trim();
+				return reviewGit(cwd, ["rev-parse", "HEAD"]);
 			} catch {
 				return "";
 			}

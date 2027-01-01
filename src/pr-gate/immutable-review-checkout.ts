@@ -18,6 +18,11 @@ import {
 	createReviewDeadline,
 	type ReviewDeadline,
 } from "../shared/review-deadline.js";
+import {
+	REVIEW_GIT_EXECUTABLE,
+	reviewGitArguments,
+	reviewGitEnvironment,
+} from "../shared/review-git.js";
 import { createValidationManifest } from "./required-validation.js";
 import { CAPTURED_MATERIAL } from "./review-observations.js";
 import type { ReviewerExecution, ReviewerResult } from "./reviewer.js";
@@ -167,17 +172,18 @@ export async function createImmutableReviewCheckout(
 	const git = async (root: string, args: string[], cleanup = false) => {
 		if (!cleanup) guard();
 		return execute(
-			"/usr/bin/git",
-			[
+			REVIEW_GIT_EXECUTABLE,
+			reviewGitArguments([
 				"-c",
 				`core.hooksPath=${hooks}`,
 				"-c",
 				"core.fsmonitor=false",
 				...filterOverrides,
 				...args,
-			],
+			]),
 			{
 				cwd: root,
+				env: reviewGitEnvironment(),
 				encoding: "utf8",
 				maxBuffer: 8 * 1024 * 1024,
 				timeout: cleanup

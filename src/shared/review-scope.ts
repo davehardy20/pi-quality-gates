@@ -9,6 +9,11 @@
  */
 
 import { spawn } from "node:child_process";
+import {
+	REVIEW_GIT_EXECUTABLE,
+	reviewGitArguments,
+	reviewGitEnvironment,
+} from "./review-git.js";
 
 // ---------------------------------------------------------------------------
 // Filter types
@@ -696,16 +701,17 @@ async function runGit(
 		let bytes = 0;
 		let failure: Error | undefined;
 		const proc = spawn(
-			"/usr/bin/git",
-			[
+			REVIEW_GIT_EXECUTABLE,
+			reviewGitArguments([
 				args[0] === "check-ignore"
 					? "--no-literal-pathspecs"
 					: "--literal-pathspecs",
 				"--no-optional-locks",
 				...args,
-			],
+			]),
 			{
 				cwd,
+				env: reviewGitEnvironment(),
 				shell: false,
 				stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "ignore"],
 			},

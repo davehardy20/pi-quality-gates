@@ -8,6 +8,11 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import {
+	REVIEW_GIT_EXECUTABLE,
+	reviewGitArguments,
+	reviewGitEnvironment,
+} from "../shared/review-git.js";
 
 export class ReviewTargetError extends Error {}
 
@@ -23,28 +28,13 @@ function within(root: string, target: string): boolean {
 }
 /** Fixed native Git, never a binary selected through the repository's PATH. */
 export function reviewGit(cwd: string, args: string[]): string {
-	const env = Object.fromEntries(
-		Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
-	);
-	return execFileSync(
-		"/usr/bin/git",
-		[
-			"--no-optional-locks",
-			"--no-replace-objects",
-			"-c",
-			"core.fsmonitor=false",
-			"-c",
-			"core.hooksPath=/dev/null",
-			...args,
-		],
-		{
-			cwd: expand(cwd),
-			env,
-			encoding: "utf8",
-			timeout: 10000,
-			stdio: ["ignore", "pipe", "ignore"],
-		},
-	).trim();
+	return execFileSync(REVIEW_GIT_EXECUTABLE, reviewGitArguments(args), {
+		cwd: expand(cwd),
+		env: reviewGitEnvironment(),
+		encoding: "utf8",
+		timeout: 10000,
+		stdio: ["ignore", "pipe", "ignore"],
+	}).trim();
 }
 export function reviewGitRoot(cwd: string): string {
 	return realpathSync(reviewGit(cwd, ["rev-parse", "--show-toplevel"]));
@@ -97,22 +87,33 @@ export function resolveReviewTarget(
 		)
 			throw new ReviewTargetError("Cannot read owner repository policy.");
 	}
-	const roots = [current];
+	const roots = [
+		{ logical: path.resolve(expand(sessionCwd)), canonical: current },
+	];
 	const configured = settings.safeTools?.trustedWorkspaceRoots;
 	if (Array.isArray(configured))
 		for (const root of configured) {
 			if (typeof root === "string")
 				try {
-					roots.push(realpathSync(expand(root)));
+					roots.push({
+						logical: path.resolve(expand(root)),
+						canonical: realpathSync(expand(root)),
+					});
 				} catch {
 					/* Unavailable trusted roots grant nothing. */
 				}
 		}
 	const lexical = path.resolve(expanded);
 	// A lexical path inside an admitted root cannot escape through a symlink.
-	if (roots.some((root) => within(root, lexical) && !within(root, target)))
+	if (
+		roots.some(
+			(root) =>
+				(within(root.logical, lexical) || within(root.canonical, lexical)) &&
+				!within(root.canonical, target),
+		)
+	)
 		throw new ReviewTargetError("Review cwd escapes its trusted root.");
-	const legacy = roots.some((root) => within(root, target));
+	const legacy = roots.some((root) => within(root.canonical, target));
 	if (
 		!legacy &&
 		settings.safeTools?.allowCrossRepositoryCwd !== undefined &&
