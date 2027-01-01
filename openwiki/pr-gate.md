@@ -62,7 +62,7 @@ captured read-only validation checkout all come from the selected repository.
 Current-workspace and `safeTools.trustedWorkspaceRoots` targets retain their
 existing admission. Other existing non-bare Git repositories/linked worktrees
 require owner-global `safeTools.allowCrossRepositoryCwd: true` in
-`~/.pi/agent/settings.json` (default false). Project settings cannot enable it.
+`~/.pi/agent/settings.json` (default false). Project settings cannot enable it. Because review captures the entire Git root, trusting only a target subdirectory does not authorize its parent repository; the full root must be trusted or the owner cross-repository opt-in enabled. A session already inside that repository retains its existing review scope.
 Home/filesystem root, missing/non-Git targets and trusted-root symlink escapes
 are refused. Native target inspection uses fixed system Git, not target PATH.
 This selector grants no publication or credential authority.

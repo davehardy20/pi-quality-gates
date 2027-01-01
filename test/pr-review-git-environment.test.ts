@@ -140,3 +140,39 @@ it("rejects escapes through logical current/trusted aliases but admits explicit 
 	).toThrow("escapes");
 	expect(resolveReviewTarget(a, aliasB, settings)).toBe(b);
 });
+it("does not widen a trusted subdirectory into an unapproved whole-repository review", () => {
+	const { root, a, b, git } = fixtures();
+	const allowed = path.join(b, "allowed");
+	mkdirSync(allowed);
+	const settings = path.join(root, "settings.json");
+	const policy = (enabled?: boolean, trusted = allowed) =>
+		writeFileSync(
+			settings,
+			JSON.stringify({
+				safeTools: {
+					trustedWorkspaceRoots: [trusted],
+					...(enabled === undefined
+						? {}
+						: { allowCrossRepositoryCwd: enabled }),
+				},
+			}),
+		);
+	const beforeA = git(a, ["status", "--porcelain"]),
+		beforeB = git(b, ["worktree", "list", "--porcelain"]);
+	for (const enabled of [undefined, false]) {
+		policy(enabled);
+		expect(() => resolveReviewTarget(a, allowed, settings)).toThrow(
+			"Cross-repository cwd is disabled",
+		);
+	}
+	policy(true);
+	expect(resolveReviewTarget(a, allowed, settings)).toBe(b);
+	policy(false, b);
+	expect(resolveReviewTarget(a, allowed, settings)).toBe(b);
+	// A Pi session already within B keeps its existing whole-repository review scope.
+	policy(false);
+	expect(resolveReviewTarget(allowed, undefined, settings)).toBe(b);
+	expect(resolveReviewTarget(allowed, allowed, settings)).toBe(b);
+	expect(git(a, ["status", "--porcelain"])).toBe(beforeA);
+	expect(git(b, ["worktree", "list", "--porcelain"])).toBe(beforeB);
+});

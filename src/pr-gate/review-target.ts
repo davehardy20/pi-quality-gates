@@ -114,18 +114,20 @@ export function resolveReviewTarget(
 	)
 		throw new ReviewTargetError("Review cwd escapes its trusted root.");
 	const legacy = roots.some((root) => within(root.canonical, target));
-	if (
-		!legacy &&
-		settings.safeTools?.allowCrossRepositoryCwd !== undefined &&
-		typeof settings.safeTools.allowCrossRepositoryCwd !== "boolean"
-	)
-		throw new ReviewTargetError(
-			"Invalid owner safeTools.allowCrossRepositoryCwd; expected boolean.",
-		);
-	if (!legacy && settings.safeTools?.allowCrossRepositoryCwd !== true)
-		throw new ReviewTargetError(
-			"Cross-repository cwd is disabled; enable safeTools.allowCrossRepositoryCwd in owner settings.",
-		);
+	const requireCrossRepositoryPermission = () => {
+		if (
+			settings.safeTools?.allowCrossRepositoryCwd !== undefined &&
+			typeof settings.safeTools.allowCrossRepositoryCwd !== "boolean"
+		)
+			throw new ReviewTargetError(
+				"Invalid owner safeTools.allowCrossRepositoryCwd; expected boolean.",
+			);
+		if (settings.safeTools?.allowCrossRepositoryCwd !== true)
+			throw new ReviewTargetError(
+				"Cross-repository cwd is disabled; enable safeTools.allowCrossRepositoryCwd in owner settings.",
+			);
+	};
+	if (!legacy) requireCrossRepositoryPermission();
 	let boundary = target;
 	while (!existsSync(path.join(boundary, ".git"))) {
 		const parent = path.dirname(boundary);
@@ -148,6 +150,20 @@ export function resolveReviewTarget(
 		throw new ReviewTargetError(
 			"Review repository cannot be the filesystem or home root.",
 		);
+	// Review captures the entire Git root, not only the requested subdirectory.
+	// A narrow trusted directory cannot grant access to its untrusted siblings.
+	if (!roots.some((scope) => within(scope.canonical, root))) {
+		let sessionRoot: string | undefined;
+		try {
+			sessionRoot = reviewGitRoot(current);
+		} catch {
+			/* No originating repository scope. */
+		}
+		// No-cwd review already covers the originating repository, including when
+		// the Pi session starts in a repository subdirectory.
+		if (root !== sessionRoot) requireCrossRepositoryPermission();
+	}
+
 	const same = (
 		a: { dev: number; ino: number },
 		b: { dev: number; ino: number },
