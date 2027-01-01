@@ -696,7 +696,7 @@ async function runGit(
 		let bytes = 0;
 		let failure: Error | undefined;
 		const proc = spawn(
-			"git",
+			"/usr/bin/git",
 			[
 				args[0] === "check-ignore"
 					? "--no-literal-pathspecs"

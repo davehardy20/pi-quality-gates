@@ -67,6 +67,7 @@ describe("pr_review custom tool", () => {
 	it("keeps direct review startup free of approval-proposal parameters", () => {
 		const { tool } = buildTool();
 		expect(Object.keys(tool.parameters.properties)).toEqual([
+			"cwd",
 			"operation",
 			"runId",
 			"brief",

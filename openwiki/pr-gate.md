@@ -50,9 +50,41 @@ shell wrappers are not interpreted as ownership declarations. A blocked call
 prevents reviewer invocation/PASS; model prose cannot replace trusted completion
 evidence. See `node-test-ownership.ts` and `test/pr-gate-mixed-runners.test.ts`.
 
+## Explicit repository targets
+
+`pr_review` accepts optional `cwd` (an absolute or `~/` path), and
+`/pr-review [baseRef] --cwd "/path/to/repository with spaces"` selects the same
+worktree. Subdirectories resolve to its canonical Git top-level. Selection
+leaves the parent session/process cwd unchanged and does not discover or load
+that project's extensions. Scope, configuration, source files, HEAD and the
+captured read-only validation checkout all come from the selected repository.
+
+Current-workspace and `safeTools.trustedWorkspaceRoots` targets retain their
+existing admission. Other existing non-bare Git repositories/linked worktrees
+require owner-global `safeTools.allowCrossRepositoryCwd: true` in
+`~/.pi/agent/settings.json` (default false). Project settings cannot enable it.
+Home/filesystem root, missing/non-Git targets and trusted-root symlink escapes
+are refused. Native target inspection uses fixed system Git, not target PATH.
+This selector grants no publication or credential authority.
+
+Poll with `pr_review operation=status` or `/pr-review-status`; the active or
+last terminal run retains its actual `cwd`. Add `cwd`/`--cwd` to filter to a
+particular repository. Cancel with `operation=cancel` or
+`/pr-review-cancel [runId] [--cwd <repo>]`; a conflicting target or run ID cannot
+cancel a successor. Omitted control targets use the stored run rather than the
+parent session folder. One review owns the session's execution slot at a time.
+
+PASS tokens, incremental baselines and outcome caches are independent per
+canonical worktree and exact HEAD, including worktrees at the same commit.
+`git_safe push` and `gh_safe pr_create` continue to resolve their explicit
+`cwd` and require that target's PASS. Review completion is never publication.
+The optional orchestrator reviewer bridge relays the captured checkout `cwd`
+to its trusted deadline adapter and child dispatch; a result reporting another
+cwd is refused. The normal host bridge remains the default.
+
 ## PASS token flow
 
-Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.ts`) — a closure over `Map<string, PassToken>` keyed by sha.
+Tokens are stored in-memory via `PassTokenStore` (`src/pr-gate/pass-token-store.ts`) — a closure over `Map<string, PassToken>` keyed by sha, within a canonical-worktree-specific gate state.
 
 | Method | Behaviour |
 | --- | --- |

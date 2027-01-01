@@ -167,7 +167,7 @@ export async function createImmutableReviewCheckout(
 	const git = async (root: string, args: string[], cleanup = false) => {
 		if (!cleanup) guard();
 		return execute(
-			"git",
+			"/usr/bin/git",
 			[
 				"-c",
 				`core.hooksPath=${hooks}`,

@@ -209,7 +209,12 @@ describe("createOrchestratorReviewerExecution", () => {
 			const requestId = bridge.getStatus().pending[0].requestId;
 			bridge.handleToolResult({
 				toolName: "orchestrate",
-				input: { agentType: "verifier", profile: "pr-review", task: requestId },
+				input: {
+					agentType: "verifier",
+					cwd: "/repo",
+					profile: "pr-review",
+					task: requestId,
+				},
 				content: [{ type: "text", text: passReport() }],
 			});
 			const result = await pending;
@@ -239,7 +244,12 @@ describe("createOrchestratorReviewerExecution", () => {
 		const requestId = bridge.getStatus().pending[0].requestId;
 		bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review", task: requestId },
+			input: {
+				agentType: "verifier",
+				cwd: "/repo",
+				profile: "pr-review",
+				task: requestId,
+			},
 			content: [{ type: "text", text: passReport() }],
 		});
 		await pending;
@@ -294,6 +304,7 @@ describe("createOrchestratorReviewerExecution", () => {
 					toolName: "orchestrate",
 					input: {
 						agentType: "verifier",
+						cwd: "/repo",
 						profile: "pr-review",
 						task: `Request ${requestId}`,
 					},
@@ -427,6 +438,7 @@ describe("createOrchestratorReviewerExecution", () => {
 				toolName: "orchestrate",
 				input: {
 					agentType: "verifier",
+					cwd: "/repo",
 					profile: "pr-review",
 					task: `Request ${requestId}`,
 				},
@@ -436,7 +448,7 @@ describe("createOrchestratorReviewerExecution", () => {
 			expect(result.report).toBeNull();
 			expect(result.timedOut).toBe(true);
 			expect(result.command).toBe(
-				`orchestrate agentType=verifier profile=pr-review requestId=${requestId}`,
+				`orchestrate agentType=verifier profile=pr-review requestId=${requestId} cwd="/repo"`,
 			);
 			expect(bridge.pendingCount()).toBe(0);
 			expect(vi.getTimerCount()).toBe(0);
@@ -507,6 +519,7 @@ describe("createOrchestratorReviewerExecution", () => {
 						toolName: "orchestrate",
 						input: {
 							agentType: "verifier",
+							cwd: "/repo",
 							profile: "pr-review",
 							task: request.requestId,
 						},
@@ -566,6 +579,7 @@ describe("createOrchestratorReviewerExecution", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -596,6 +610,7 @@ describe("createOrchestratorReviewerExecution", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -643,7 +658,7 @@ describe("createOrchestratorReviewerExecution", () => {
 		try {
 			const handled = bridge.handleToolResult({
 				toolName: "orchestrate",
-				input: { agentType: "verifier", profile: "pr-review" },
+				input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 				content: [
 					{
 						type: "text",
@@ -675,7 +690,7 @@ describe("createOrchestratorReviewerExecution", () => {
 		try {
 			const handled = bridge.handleToolResult({
 				toolName: "orchestrate",
-				input: { agentType: "verifier", profile: "pr-review" },
+				input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 				content: [
 					{
 						type: "text",
@@ -795,6 +810,7 @@ describe("createOrchestratorReviewerExecution", () => {
 					toolName: "orchestrate",
 					input: {
 						agentType: "verifier",
+						cwd: "/repo",
 						profile: "pr-review",
 						task: "PR_REVIEW_REQUEST_ID: pr-review-rejected-budget",
 					},
@@ -828,6 +844,7 @@ describe("createOrchestratorReviewerExecution", () => {
 				toolName: "orchestrate",
 				input: {
 					agentType: "verifier",
+					cwd: "/repo",
 					profile: "pr-review",
 					task: `Request ${requestId}`,
 				},
@@ -859,6 +876,7 @@ describe("createOrchestratorReviewerExecution", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -958,6 +976,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -987,7 +1006,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 
 		const handled = bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: passReportWithPreamble() }],
 			isError: true,
 		});
@@ -1019,6 +1038,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -1087,7 +1107,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 
 		const uncorrelated = bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: passReportWithPreamble() }],
 			isError: false,
 		});
@@ -1099,6 +1119,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -1131,7 +1152,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 		// Content echoes the request id back (child preamble), input has nothing.
 		const handled = bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [
 				{
 					type: "text",
@@ -1164,6 +1185,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${requestId}`,
 			},
@@ -1188,7 +1210,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 
 		const handled = bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: passReportWithPreamble() }],
 			isError: false,
 		});
@@ -1226,6 +1248,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 				toolName: "orchestrate",
 				input: {
 					agentType: "verifier",
+					cwd: "/repo",
 					profile: "pr-review",
 					task: `Request ${requestId}`,
 				},
@@ -1263,6 +1286,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 				toolName: "orchestrate",
 				input: {
 					agentType: "verifier",
+					cwd: "/repo",
 					profile: "pr-review",
 					task: `Request ${requestId}`,
 				},
@@ -1298,7 +1322,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 
 		bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: issuesReport }],
 			isError: false,
 		});
@@ -1329,7 +1353,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 
 		bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: passWithoutTests }],
 			isError: false,
 		});
@@ -1352,7 +1376,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 
 		bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: "sure thing, here are my thoughts..." }],
 			isError: false,
 		});
@@ -1373,7 +1397,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 		);
 		bridge.handleToolResult({
 			toolName: "orchestrate",
-			input: { agentType: "verifier", profile: "pr-review" },
+			input: { agentType: "verifier", cwd: "/repo", profile: "pr-review" },
 			content: [{ type: "text", text: "container bridge unavailable" }],
 			isError: true,
 		});
@@ -1402,6 +1426,7 @@ describe("orchestrator exact-HEAD correlation", () => {
 			toolName: "orchestrate",
 			input: {
 				agentType: "verifier",
+				cwd: "/repo",
 				profile: "pr-review",
 				task: `Request ${status.pending[0]?.requestId}`,
 			},

@@ -144,6 +144,7 @@ describe("zero-call review validation", () => {
 					toolName: "orchestrate",
 					input: {
 						agentType: "verifier",
+						cwd: "/fixture",
 						profile: "pr-review",
 						task: requestId,
 					},

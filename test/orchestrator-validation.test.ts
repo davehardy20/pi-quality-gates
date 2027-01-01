@@ -131,6 +131,7 @@ function bridgeFixture(
 			isError,
 			input: {
 				agentType: "verifier",
+				cwd: manifest.checkoutRoot,
 				profile: "pr-review",
 				task: request?.requestId,
 			},
